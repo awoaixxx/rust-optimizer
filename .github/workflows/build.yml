@@ -1,0 +1,53 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release tag to publish (e.g. v0.1.0); empty = build only"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download official payloads (embedded into exe, not committed)
+        shell: pwsh
+        run: ./scripts/download-payload.ps1
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release exe
+        run: cargo build --release
+
+      - name: Stage artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rust-optimizer.exe dist/rust-optimizer.exe
+          Get-FileHash dist/rust-optimizer.exe -Algorithm SHA256
+          Get-Item dist/rust-optimizer.exe | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-optimizer
+          path: dist/rust-optimizer.exe
+
+      - name: Publish release
+        if: ${{ inputs.release_version != '' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.release_version }}" dist/rust-optimizer.exe `
+            --title "rust-optimizer ${{ inputs.release_version }}" `
+            --notes "Rust 一键优化 exe, 13 项功能见 README。未真机测试。"
