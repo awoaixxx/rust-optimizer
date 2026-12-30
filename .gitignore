@@ -5,3 +5,7 @@
 /dist
 /src-tauri/target
 /src-tauri/gen
+/core/target
+/WinUI3/bin
+/WinUI3/obj
+/WinUI3/rust_optimizer_core.dll

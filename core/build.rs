@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-/// Single-file payloads relative to `src-tauri/`.
+/// Single-file payloads relative to `core/`.
 const FILES: &[(&str, &str)] = &[
     ("VC2005_X86", "../payload/vc2005_x86.exe"),
     ("VC2005_X64", "../payload/vc2005_x64.exe"),
@@ -75,37 +75,6 @@ fn compress(name: &str, raw: Vec<u8>, out_dir: &Path) -> String {
 }
 
 fn main() {
-    // Embed requireAdministrator manifest while preserving Common Controls v6
-    let manifest = r#"
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <dependency>
-    <dependentAssembly>
-      <assemblyIdentity
-        type="win32"
-        name="Microsoft.Windows.Common-Controls"
-        version="6.0.0.0"
-        processorArchitecture="*"
-        publicKeyToken="6595b64144ccf1df"
-        language="*"
-      />
-    </dependentAssembly>
-  </dependency>
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
-    <security>
-      <requestedPrivileges>
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
-      </requestedPrivileges>
-    </security>
-  </trustInfo>
-</assembly>
-"#;
-    let windows = tauri_build::WindowsAttributes::new()
-        .window_icon_path("icons/icon.ico")
-        .app_manifest(manifest);
-    let attrs = tauri_build::Attributes::new().windows_attributes(windows);
-    tauri_build::try_build(attrs).expect("failed to run tauri_build");
-
-    // Compress embedded payloads into OUT_DIR/payload.rs
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let mut jobs: Vec<(String, Vec<u8>)> = Vec::new();
     for (var, path) in FILES {
@@ -119,7 +88,6 @@ fn main() {
         println!("cargo:rerun-if-changed={dir}");
         jobs.push((var.to_string(), pack_tree(Path::new(dir))));
     }
-
     let handles: Vec<_> = jobs
         .into_iter()
         .map(|(name, raw)| {

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release tag to publish (e.g. v0.1.0); empty = build only"
+        description: "Release tag to publish (e.g. v0.2.0); empty = build only"
         required: false
         default: ""
 
@@ -19,45 +19,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download official payloads (embedded into exe, not committed)
+      - name: Download official payloads (embedded into core DLL, not committed)
         shell: pwsh
         run: ./scripts/download-payload.ps1
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build release exe
+      - name: Install .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build Rust core DLL
         shell: pwsh
         run: |
-          cargo build --release --manifest-path src-tauri/Cargo.toml 2>&1 | Tee-Object build.log
-          if ($LASTEXITCODE -ne 0) {
-            Get-Content build.log | Select-String -Pattern '^error' -Context 0,6 | ForEach-Object {
-              $msg = ($_.Line + ' ' + ($_.Context.PostContext -join ' ')) -replace '%','%25' -replace "`r",'' 
-              Write-Host "::error::$msg"
-            }
-            exit 1
-          }
+          cargo build --release --manifest-path core/Cargo.toml 2>&1 | Tee-Object build-core.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item core/target/release/rust_optimizer_core.dll WinUI3/rust_optimizer_core.dll -Force
 
-      - name: Upload build log
+      - name: Publish WinUI 3 app (unpackaged self-contained win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish WinUI3/RustOptimizer.csproj -c Release -r win-x64 --self-contained true -o dist/RustOptimizer 2>&1 | Tee-Object build-winui3.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item core/target/release/rust_optimizer_core.dll dist/RustOptimizer/rust_optimizer_core.dll -Force
+          Compress-Archive -Path dist/RustOptimizer/* -DestinationPath dist/rust-optimizer-winui3-win-x64.zip -Force
+          Get-Item dist/rust-optimizer-winui3-win-x64.zip | Format-List Name, Length
+
+      - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: build.log
+          path: |
+            build-core.log
+            build-winui3.log
           if-no-files-found: ignore
-
-      - name: Stage artifact
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item src-tauri/target/release/rust-optimizer.exe dist/rust-optimizer.exe
-          Get-FileHash dist/rust-optimizer.exe -Algorithm SHA256
-          Get-Item dist/rust-optimizer.exe | Format-List Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
-          name: rust-optimizer
-          path: dist/rust-optimizer.exe
+          name: rust-optimizer-winui3
+          path: dist/rust-optimizer-winui3-win-x64.zip
 
       - name: Publish release
         if: ${{ inputs.release_version != '' }}
@@ -65,6 +68,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ inputs.release_version }}" dist/rust-optimizer.exe `
+          gh release create "${{ inputs.release_version }}" dist/rust-optimizer-winui3-win-x64.zip `
             --title "rust-optimizer ${{ inputs.release_version }}" `
-            --notes "Rust 一键优化 exe, 13 项功能见 README。未真机测试。"
+            --notes "WinUI 3 + Rust Core DLL 版本（解压后运行 RustOptimizer.exe）。"

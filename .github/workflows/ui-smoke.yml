@@ -6,7 +6,7 @@ on:
       soak_seconds:
         description: "Seconds to keep the app running before capturing screenshots"
         required: false
-        default: "8"
+        default: "6"
 
 permissions:
   contents: read
@@ -21,15 +21,28 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build lightweight smoke exe (skips large external installers)
+      - name: Install .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build lightweight Rust core DLL
         shell: pwsh
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+        run: |
+          cargo build --release --manifest-path core/Cargo.toml
+          Copy-Item core/target/release/rust_optimizer_core.dll WinUI3/rust_optimizer_core.dll -Force
+
+      - name: Publish WinUI 3 smoke app
+        shell: pwsh
+        run: |
+          dotnet publish WinUI3/RustOptimizer.csproj -c Release -r win-x64 --self-contained true -o dist/smoke
+          Copy-Item core/target/release/rust_optimizer_core.dll dist/smoke/rust_optimizer_core.dll -Force
 
       - name: Run Windows UI smoke test and capture screenshots
         shell: pwsh
         run: |
-          $soak = if ("${{ inputs.soak_seconds }}") { [int]"${{ inputs.soak_seconds }}" } else { 8 }
-          ./scripts/ui-smoke.ps1 -ExePath "src-tauri/target/release/rust-optimizer.exe" -OutDir "ui-smoke-out" -SoakSeconds $soak
+          $soak = if ("${{ inputs.soak_seconds }}") { [int]"${{ inputs.soak_seconds }}" } else { 6 }
+          ./scripts/ui-smoke.ps1 -ExePath "dist/smoke/RustOptimizer.exe" -OutDir "ui-smoke-out" -SoakSeconds $soak
 
       - name: Upload UI screenshots and diagnostic logs
         if: always()
