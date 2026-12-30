@@ -59,8 +59,8 @@ unsafe fn create_control(
         y,
         w_,
         h,
-        Some(parent),
-        Some(windows::Win32::UI::WindowsAndMessaging::HMENU(id as isize as *mut _)),
+        parent,
+        HMENU(id as isize as *mut _),
         Some(instance),
         None,
     )
@@ -106,7 +106,7 @@ fn start_job(steps: Vec<usize>, nvidia_app: bool) {
 }
 
 unsafe fn is_checked(hwnd: HWND) -> bool {
-    SendMessageW(hwnd, BM_GETCHECK, None, None).0 == BST_CHECKED.0 as isize
+    SendMessageW(hwnd, BM_GETCHECK, None, None).0 == 1
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -129,7 +129,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         ID_CHECK_BASE + i as i32,
                         instance,
                     );
-                    SendMessageW(checks[i], BM_SETCHECK, Some(WPARAM(BST_CHECKED.0 as usize)), None);
+                    SendMessageW(checks[i], BM_SETCHECK, Some(WPARAM(1usize)), None);
                     create_control(
                         w!("BUTTON"),
                         "单独执行",
@@ -157,7 +157,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             ID_NVIDIA_APP,
                             instance,
                         );
-                        SendMessageW(nv, BM_SETCHECK, Some(WPARAM(BST_CHECKED.0 as usize)), None);
+                        SendMessageW(nv, BM_SETCHECK, Some(WPARAM(1usize)), None);
                         UI = Some(Ui { checks, nvidia_app: nv, log: HWND::default() });
                         y += 26;
                     }
@@ -248,7 +248,7 @@ fn main() {
             lpszClassName: class_name,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(
-                (COLOR_BTNFACE.0 + 1) as *mut _,
+                16 as *mut _,
             ),
             ..Default::default()
         };
@@ -263,8 +263,8 @@ fn main() {
             CW_USEDEFAULT,
             764,
             800,
-            None,
-            None,
+            HWND::default(),
+            HMENU::default(),
             Some(instance),
             None,
         )
