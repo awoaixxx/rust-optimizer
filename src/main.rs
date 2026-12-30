@@ -178,8 +178,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     w!("EDIT"),
                     "",
                     WINDOW_STYLE(
-                        (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL) as u32,
-                    ),
+                        ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
+                    ) | WS_VSCROLL,
                     16,
                     y + 56,
                     716,
@@ -191,7 +191,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Some(ui) = &mut *(&raw mut UI) {
                     ui.log = log;
                 }
-                SetTimer(Some(hwnd), TIMER_ID, 200, None);
+                SetTimer(hwnd, TIMER_ID, 200, None);
                 append_log("就绪。勾选要跑的项，点「一键优化」按顺序执行，或逐项单独执行。");
                 append_log("本工具以管理员权限运行；未真机测试，重要数据先备份。");
                 LRESULT(0)
