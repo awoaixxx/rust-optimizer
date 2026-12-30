@@ -50,6 +50,15 @@ for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 500
     $proc.Refresh()
     if ($proc.HasExited) {
+        $crashLog = Join-Path $env:TEMP "winui3-crash.log"
+        if (Test-Path $crashLog) {
+            Write-Host "=== winui3-crash.log ==="
+            Get-Content $crashLog -Raw | Write-Host
+        }
+        Write-Host "=== Recent Application Event Log ==="
+        Get-WinEvent -LogName Application -MaxEvents 8 -ErrorAction SilentlyContinue |
+            Where-Object { $_.TimeCreated -gt (Get-Date).AddMinutes(-2) } |
+            ForEach-Object { Write-Host "[$($_.TimeCreated)] $($_.ProviderName) ($($_.Id)): $($_.Message)" }
         throw "Process exited prematurely during startup with exit code $($proc.ExitCode)"
     }
     if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
