@@ -118,7 +118,7 @@ $ID_NAV_APPS        = 52
 $ID_NAV_LOGS        = 53
 $ID_SETTINGS_TOGGLE = 60
 
-# 3. Capture all 4 hero pages + settings drawer states
+# 3. Capture Optimize hero + Optimize settings drawer + normal Apps/Tools/Logs pages
 Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-0-optimize.png")
 
 [WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_SETTINGS_TOGGLE, [IntPtr]::Zero) | Out-Null
@@ -131,19 +131,11 @@ $proc.Refresh()
 if ($proc.HasExited) { throw "Process exited after switching to Apps page ($($proc.ExitCode))" }
 Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-2-apps.png")
 
-[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_SETTINGS_TOGGLE, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Milliseconds 700
-Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-2-apps-settings.png")
-
 [WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_TOOLS, [IntPtr]::Zero) | Out-Null
 Start-Sleep -Milliseconds 700
 $proc.Refresh()
 if ($proc.HasExited) { throw "Process exited after switching to Tools page ($($proc.ExitCode))" }
 Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-1-tools.png")
-
-[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_SETTINGS_TOGGLE, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Milliseconds 700
-Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-1-tools-settings.png")
 
 [WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_LOGS, [IntPtr]::Zero) | Out-Null
 Start-Sleep -Milliseconds 700

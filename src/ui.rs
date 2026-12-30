@@ -6,13 +6,12 @@
 //!     backdrop, frosted milk glass alpha blending, diagonal specular rim highlights,
 //!     animated light sheen sweeps, soft ambient drop shadows, sub-pixel SDF corners)
 //!   - Left vertical frosted-glass banner: 优化 / 安装 / 工具 / 日志 with sliding pill
-//!   - Minimalist single-CTA hero stage on 优化 / 安装 / 工具 (single English `Start` button)
-//!     and spacious frosted-glass console on 日志 (`Export` CTA)
-//!   - Top-right animated Settings gear icon opening a slide-in frosted-glass drawer
-//!     containing all toggles (default ON), per-item Run/Install/Site, and tool controls
-//!   - Full smooth animations: page cross-fade & slide, sliding nav indicator, settings
-//!     drawer slide, per-button hover sheen & press compression, sliding toggle knobs,
-//!     rotating gear icon, and subtle breathing/progress halo ring around `Start`
+//!   - Optimize page: minimalist single English `Start` glass button + top-right animated
+//!     Settings gear opening a slide-in drawer with all 15 steps (default ON)
+//!   - Apps / Tools / Logs pages: compact normal frosted-glass functional pages directly
+//!     on the main canvas
+//!   - Smooth animations: page cross-fade & slide, sliding nav indicator, settings drawer
+//!     slide, per-button hover sheen & press compression, sliding toggle knobs, rotating gear
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -105,6 +104,7 @@ const VID_OPT_NVIDIA_APP: i32 = 170;
 const VID_APP_ALL: i32 = 200;
 const VID_APP_NONE: i32 = 201;
 const VID_APP_SILENT: i32 = 202;
+const VID_APP_BATCH: i32 = 203;
 const VID_APP_TOGGLE_BASE: i32 = 210;  // ..223
 const VID_APP_INSTALL_BASE: i32 = 240; // ..253
 const VID_APP_SITE_BASE: i32 = 270;    // ..283
@@ -134,15 +134,15 @@ const TIMER_ANIM_ID: usize = 1;
 const ANIM_INTERVAL_MS: u32 = 16;
 const CF_UNICODETEXT_FMT: u32 = 13;
 
-// Logical baseline @ 96 DPI — fits cleanly inside 1024x768 with rounded corners visible
-const BASE_CLIENT_W: i32 = 980;
-const BASE_CLIENT_H: i32 = 640;
-const MIN_CLIENT_W: i32 = 860;
-const MIN_CLIENT_H: i32 = 560;
-const WIN_CORNER_R: i32 = 20;
-const OUTER_PAD: i32 = 14;
-const SIDEBAR_W: i32 = 152;
-const DRAWER_W: i32 = 376;
+// Logical baseline @ 96 DPI — compact rounded utility footprint
+const BASE_CLIENT_W: i32 = 780;
+const BASE_CLIENT_H: i32 = 520;
+const MIN_CLIENT_W: i32 = 720;
+const MIN_CLIENT_H: i32 = 480;
+const WIN_CORNER_R: i32 = 18;
+const OUTER_PAD: i32 = 12;
+const SIDEBAR_W: i32 = 132;
+const DRAWER_W: i32 = 336;
 
 // ---------------------------------------------------------------- palette (Cool Pearl Liquid Glass)
 
@@ -1105,14 +1105,14 @@ impl Fonts {
         let en = w!("Segoe UI");
         let mono = w!("Consolas");
         Self {
-            hero: mk(16.0, FW_SEMIBOLD.0 as i32, en),
-            title: mk(14.5, FW_SEMIBOLD.0 as i32, ui),
-            section: mk(9.5, FW_SEMIBOLD.0 as i32, ui),
+            hero: mk(15.0, FW_SEMIBOLD.0 as i32, en),
+            title: mk(13.5, FW_SEMIBOLD.0 as i32, ui),
+            section: mk(9.2, FW_SEMIBOLD.0 as i32, ui),
             body: mk(9.0, FW_NORMAL.0 as i32, ui),
             body_bold: mk(9.0, FW_SEMIBOLD.0 as i32, ui),
             small: mk(8.0, FW_NORMAL.0 as i32, ui),
             small_bold: mk(8.0, FW_SEMIBOLD.0 as i32, ui),
-            log: mk(9.0, FW_NORMAL.0 as i32, mono),
+            log: mk(8.8, FW_NORMAL.0 as i32, mono),
         }
     }
 
@@ -1614,21 +1614,65 @@ impl AppState {
         }
     }
 
+    fn logs_card_rect(&self, stage: RECT, slide_y: i32) -> RECT {
+        let header_h = self.s(46);
+        let bar_h = self.s(44);
+        RECT {
+            left: stage.left,
+            top: stage.top + header_h + slide_y,
+            right: stage.right,
+            bottom: stage.bottom - bar_h + slide_y,
+        }
+    }
+
+    /// Returns `(bsod_card, rec_card, npi_card)` and `(rec_edit_frame, npi_edit_frame, npi_list_frame)`.
+    fn tools_rects(&self, stage: RECT, slide_y: i32) -> ([RECT; 3], [RECT; 3]) {
+        let header_h = self.s(46);
+        let gap = self.s(10);
+        let cp = self.s(14);
+        let top0 = stage.top + header_h + slide_y;
+
+        let c1 = RECT { left: stage.left, top: top0, right: stage.right, bottom: top0 + self.s(72) };
+        let c2 = RECT { left: stage.left, top: c1.bottom + gap, right: stage.right, bottom: c1.bottom + gap + self.s(118) };
+        let c3 = RECT { left: stage.left, top: c2.bottom + gap, right: stage.right, bottom: stage.bottom + slide_y };
+
+        let rec_y = c2.top + self.s(36);
+        let browse_w = self.s(68);
+        let rec_frame = RECT {
+            left: c2.left + cp,
+            top: rec_y,
+            right: (c2.right - cp - browse_w - self.s(8)).max(c2.left + cp + self.s(120)),
+            bottom: rec_y + self.s(28),
+        };
+
+        let npi_y = c3.top + self.s(45);
+        let npi_btns_w = self.s(56) + self.s(6) + self.s(58) + self.s(8);
+        let npi_frame = RECT {
+            left: c3.left + cp,
+            top: npi_y,
+            right: (c3.right - cp - npi_btns_w).max(c3.left + cp + self.s(120)),
+            bottom: npi_y + self.s(28),
+        };
+
+        let list_y = c3.top + self.s(115);
+        let list_frame = RECT {
+            left: c3.left + cp,
+            top: list_y,
+            right: c3.right - cp,
+            bottom: (c3.bottom - cp).max(list_y + self.s(64)),
+        };
+
+        ([c1, c2, c3], [rec_frame, npi_frame, list_frame])
+    }
+
     fn sync_native_children(&self) {
         unsafe {
+            let stage = self.stage_rect();
             let show_log = self.page == Page::Logs && self.page_anim > 0.35;
             show_hwnd(self.log, show_log);
             if show_log {
-                let stage = self.stage_rect();
-                let header_h = self.s(54);
-                let btn_area = self.s(56);
-                let card_rc = RECT {
-                    left: stage.left,
-                    top: stage.top + header_h,
-                    right: stage.right,
-                    bottom: stage.bottom - btn_area,
-                };
-                let pad = self.s(14);
+                let card_rc = self.logs_card_rect(stage, 0);
+                let pad = self.s(12);
                 let lw = (card_rc.right - card_rc.left - pad * 2).max(self.s(120));
                 let lh = (card_rc.bottom - card_rc.top - pad * 2).max(self.s(80));
                 let _ = MoveWindow(self.log, card_rc.left + pad, card_rc.top + pad, lw, lh, true);
@@ -1636,32 +1680,36 @@ impl AppState {
                 SendMessageW(self.log, EM_SETRECT, WPARAM(0), LPARAM(&inner as *const _ as isize));
             }
 
-            let show_tools = self.page == Page::Tools && self.settings_open && self.settings_anim > 0.92;
+            let show_tools = self.page == Page::Tools && self.page_anim > 0.35;
             show_hwnd(self.edit_rec_target, show_tools);
             show_hwnd(self.edit_npi_exe, show_tools);
             show_hwnd(self.list_npi_rules, show_tools);
             if show_tools {
-                let dr = self.drawer_rect_at(self.settings_anim);
-                let cp = self.s(20);
-                let sy = self.scroll_y[Page::Tools.index()].round() as i32;
-                let base_y = dr.top + self.s(58) - sy;
-                let inner_w = dr.right - dr.left - cp * 2;
-                let browse_w = self.s(64);
-
-                // Recording target edit
-                let rec_y = base_y + self.s(154);
-                let rec_ew = (inner_w - browse_w - self.s(8)).max(self.s(100));
-                let _ = MoveWindow(self.edit_rec_target, dr.left + cp + self.s(8), rec_y + self.s(6), rec_ew - self.s(16), self.s(18), true);
-
-                // NPI exe edit
-                let npi_y = base_y + self.s(338);
-                let npi_ew = (inner_w - self.s(134)).max(self.s(80));
-                let _ = MoveWindow(self.edit_npi_exe, dr.left + cp + self.s(8), npi_y + self.s(6), npi_ew - self.s(16), self.s(18), true);
-
-                // Rules listbox
-                let list_y = base_y + self.s(418);
-                let list_h = (dr.bottom - self.s(22) - list_y).max(self.s(76));
-                let _ = MoveWindow(self.list_npi_rules, dr.left + cp + self.s(6), list_y + self.s(5), inner_w - self.s(12), list_h - self.s(10), true);
+                let (_, [rec_f, npi_f, list_f]) = self.tools_rects(stage, 0);
+                let _ = MoveWindow(
+                    self.edit_rec_target,
+                    rec_f.left + self.s(8),
+                    rec_f.top + self.s(5),
+                    (rec_f.right - rec_f.left - self.s(16)).max(40),
+                    self.s(18),
+                    true,
+                );
+                let _ = MoveWindow(
+                    self.edit_npi_exe,
+                    npi_f.left + self.s(8),
+                    npi_f.top + self.s(5),
+                    (npi_f.right - npi_f.left - self.s(16)).max(40),
+                    self.s(18),
+                    true,
+                );
+                let _ = MoveWindow(
+                    self.list_npi_rules,
+                    list_f.left + self.s(6),
+                    list_f.top + self.s(5),
+                    (list_f.right - list_f.left - self.s(12)).max(40),
+                    (list_f.bottom - list_f.top - self.s(10)).max(40),
+                    true,
+                );
             }
         }
     }
@@ -1673,6 +1721,7 @@ impl AppState {
         self.page = p;
         self.page_anim = 0.0;
         self.settings_open = false;
+        self.settings_anim = 0.0;
         self.hovered_id = -1;
         self.sync_native_children();
         self.start_timer();
@@ -1680,6 +1729,10 @@ impl AppState {
     }
 
     fn toggle_settings(&mut self) {
+        // Settings drawer exists only on Optimize page
+        if self.page != Page::Optimize {
+            return;
+        }
         self.settings_open = !self.settings_open;
         self.hovered_id = -1;
         self.sync_native_children();
@@ -1908,6 +1961,425 @@ impl AppState {
         }
     }
 
+    fn paint_scrollbar(&mut self, right_x: i32, top: i32, bot: i32, scroll_y: f32, max_scroll: f32, op: f32) {
+        if max_scroll <= 1.0 {
+            return;
+        }
+        let view_h = (bot - top).max(1) as f32;
+        let total_h = view_h + max_scroll;
+        let thumb_h = ((view_h / total_h) * view_h).max(self.s(26) as f32).min(view_h);
+        let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
+        let ty = top as f32 + (view_h - thumb_h) * frac;
+        let bar_w = self.s(4).max(3);
+        let trc = RECT {
+            left: right_x - bar_w,
+            top: ty.round() as i32,
+            right: right_x,
+            bottom: (ty + thumb_h).round() as i32,
+        };
+        self.surface.draw_round_rect(trc, bar_w as f32 * 0.5, Rgb(0x7C, 0x89, 0x9B), 0.36 * op);
+    }
+
+    unsafe fn paint_optimize_stage(&mut self, hdc: HDC, stage: RECT, slide_y: i32, pe: f32, ok: usize, skip: usize, issue: usize) {
+        let cx = (stage.left + stage.right) as f32 * 0.5;
+        let cy = (stage.top + stage.bottom) as f32 * 0.5 - self.s(4) as f32 + slide_y as f32;
+
+        // Clean single frosted Liquid Glass `Start` capsule (no outer halo ring)
+        let a_start = self.anim(VID_HERO_START);
+        let bw = self.s(176);
+        let bh = self.s(56);
+        let start_rc = RECT {
+            left: (cx - bw as f32 * 0.5).round() as i32,
+            top: (cy - bh as f32 * 0.5).round() as i32,
+            right: (cx + bw as f32 * 0.5).round() as i32,
+            bottom: (cy + bh as f32 * 0.5).round() as i32,
+        };
+        let sb_rc = self.btn_rect_press(start_rc, a_start);
+        let s_sheen = if a_start.hover > 0.04 && a_start.sheen > -0.2 && a_start.sheen < 1.35 {
+            Some(a_start.sheen)
+        } else {
+            None
+        };
+        let s_fill = 0.76 + a_start.hover * 0.14 - a_start.press * 0.06;
+        self.surface.draw_glass_panel(
+            sb_rc,
+            (sb_rc.bottom - sb_rc.top) as f32 * 0.5,
+            RGB_WHITE,
+            s_fill.clamp(0.58, 0.95),
+            0.96,
+            s_sheen,
+            pe,
+            (0.11 + a_start.hover * 0.05 - a_start.press * 0.05).max(0.02),
+        );
+
+        let start_txt = if self.running {
+            format!("{}/{}", (self.job_done + 1).min(self.job_total.max(1)), self.job_total.max(1))
+        } else {
+            "Start".to_string()
+        };
+        let btn_fg = if self.running { rgb(RGB_STEEL.0, RGB_STEEL.1, RGB_STEEL.2) } else { COL_TEXT };
+        draw_rect_text(hdc, &start_txt, sb_rc, self.fonts.hero, btn_fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
+
+        if self.running {
+            let p_w = self.s(156);
+            let p_y = start_rc.bottom + self.s(18);
+            let ptr = RECT { left: (cx as i32) - p_w / 2, top: p_y, right: (cx as i32) + p_w / 2, bottom: p_y + self.s(4) };
+            self.surface.draw_round_rect(ptr, 2.0, RGB_TOGGLE_OFF, 0.8 * pe);
+            let frac = if self.job_total > 0 {
+                (self.job_done as f32 / self.job_total as f32).clamp(0.06, 0.98)
+            } else {
+                0.25
+            };
+            let fw = (p_w as f32 * frac).round() as i32;
+            self.surface.draw_round_rect(RECT { left: ptr.left, top: ptr.top, right: ptr.left + fw, bottom: ptr.bottom }, 2.0, RGB_STEEL, 0.92 * pe);
+        }
+
+        let sub_txt = if self.running {
+            self.job_label.clone()
+        } else if ok + skip + issue > 0 {
+            format!("Done {ok}  ·  Skip {skip}  ·  Issue {issue}")
+        } else {
+            format!("{} / {STEP_COUNT} items enabled", self.selected_opt_count())
+        };
+        let sub_top = if self.running { start_rc.bottom + self.s(28) } else { start_rc.bottom + self.s(14) };
+        draw_rect_text(
+            hdc,
+            &sub_txt,
+            RECT { left: stage.left + self.s(24), top: sub_top, right: stage.right - self.s(24), bottom: sub_top + self.s(22) },
+            self.fonts.small,
+            COL_TEXT_MUTED,
+            (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+        );
+
+        let log_line = if self.last_log_ts.is_empty() {
+            self.last_log_text.clone()
+        } else {
+            format!("[{}]  {}", self.last_log_ts, self.last_log_text)
+        };
+        draw_rect_text(
+            hdc,
+            &log_line,
+            RECT { left: stage.left + self.s(12), top: stage.bottom - self.s(24), right: stage.right - self.s(12), bottom: stage.bottom - self.s(4) },
+            self.fonts.small,
+            COL_TEXT_MUTED,
+            (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+        );
+
+        if self.settings_anim < 0.05 {
+            self.hits.push(HitZone { id: VID_HERO_START, rc: start_rc });
+        }
+    }
+
+    unsafe fn paint_apps_stage(&mut self, hdc: HDC, stage: RECT, slide_y: i32, pe: f32) {
+        let header_h = self.s(46);
+        let card = RECT {
+            left: stage.left,
+            top: stage.top + header_h + slide_y,
+            right: stage.right,
+            bottom: stage.bottom + slide_y,
+        };
+        self.surface.draw_glass_panel(card, self.s(14) as f32, RGB_WHITE, 0.72, 0.90, None, pe, 0.07);
+
+        let cp = self.s(14);
+        let bar_y = card.top + self.s(11);
+        let bar_h = self.s(28);
+        let all_rc = RECT { left: card.left + cp, top: bar_y, right: card.left + cp + self.s(48), bottom: bar_y + bar_h };
+        let none_rc = RECT { left: all_rc.right + self.s(6), top: bar_y, right: all_rc.right + self.s(62), bottom: bar_y + bar_h };
+        self.paint_glass_button(hdc, VID_APP_ALL, all_rc, "All", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.paint_glass_button(hdc, VID_APP_NONE, none_rc, "None", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.hits.push(HitZone { id: VID_APP_ALL, rc: all_rc });
+        self.hits.push(HitZone { id: VID_APP_NONE, rc: none_rc });
+
+        // Silent toggle
+        let stw = self.s(32);
+        let sth = self.s(18);
+        let stgl = RECT { left: none_rc.right + self.s(14), top: bar_y + (bar_h - sth) / 2, right: none_rc.right + self.s(14) + stw, bottom: bar_y + (bar_h + sth) / 2 };
+        self.paint_toggle(None, stgl, self.silent_toggle_anim, self.anim(VID_APP_SILENT).hover, pe);
+        self.hits.push(HitZone { id: VID_APP_SILENT, rc: stgl });
+        draw_rect_text(
+            hdc,
+            "Silent",
+            RECT { left: stgl.right + self.s(6), top: bar_y, right: stgl.right + self.s(54), bottom: bar_y + bar_h },
+            self.fonts.small,
+            COL_TEXT_SUB,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+        );
+
+        // Batch Install CTA on right
+        let batch_w = self.s(92);
+        let batch_rc = RECT { left: card.right - cp - batch_w, top: bar_y, right: card.right - cp, bottom: bar_y + bar_h };
+        let sel = self.selected_app_count();
+        let batch_lbl = if self.running {
+            format!("{}/{}", (self.job_done + 1).min(self.job_total.max(1)), self.job_total.max(1))
+        } else {
+            format!("Install ({sel})")
+        };
+        let batch_fg = if self.running { rgb(RGB_STEEL.0, RGB_STEEL.1, RGB_STEEL.2) } else { rgb(0xFF, 0xFF, 0xFF) };
+        let batch_tint = if self.running { RGB_WHITE } else { RGB_INK };
+        self.paint_glass_button(hdc, VID_APP_BATCH, batch_rc, &batch_lbl, self.fonts.small_bold, batch_fg, batch_tint, 0.88, pe);
+        self.hits.push(HitZone { id: VID_APP_BATCH, rc: batch_rc });
+
+        let inst_cnt = self.app_installed.iter().filter(|&&v| v).count();
+        draw_rect_text(
+            hdc,
+            &format!("{inst_cnt} 已安装"),
+            RECT { left: stgl.right + self.s(56), top: bar_y, right: batch_rc.left - self.s(10), bottom: bar_y + bar_h },
+            self.fonts.small,
+            COL_TEXT_MUTED,
+            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+        );
+
+        // Toolbar divider
+        let div_y = card.top + self.s(49);
+        self.surface.fill_rect_alpha(
+            RECT { left: card.left + cp, top: div_y, right: card.right - cp, bottom: div_y + 1 },
+            Rgb(0x9A, 0xA6, 0xB8),
+            0.22 * pe,
+        );
+
+        // Scrollable app list
+        let pi = Page::Apps.index();
+        let list_top = div_y + self.s(2);
+        let list_bot = card.bottom - self.s(8);
+        let list_h = (list_bot - list_top).max(1);
+        let row_h = self.s(46);
+        let total_h = APP_COUNT as i32 * row_h;
+        self.max_scroll[pi] = (total_h - list_h).max(0) as f32;
+        let sy = self.scroll_y[pi].round() as i32;
+        let row_right = card.right - cp - if self.max_scroll[pi] > 1.0 { self.s(10) } else { 0 };
+
+        let clip = CreateRoundRectRgn(card.left + 4, list_top, card.right - 4, list_bot, 8, 8);
+        SelectClipRgn(hdc, clip);
+        self.surface.clip_y = Some((list_top, list_bot));
+        let icon_sz = self.s(26);
+        let mut ry = list_top - sy;
+        for i in 0..APP_COUNT {
+            let r_bot = ry + row_h;
+            if r_bot >= list_top && ry <= list_bot {
+                if i > 0 {
+                    self.surface.fill_rect_alpha(
+                        RECT { left: card.left + cp, top: ry, right: row_right, bottom: ry + 1 },
+                        Rgb(0x9A, 0xA6, 0xB8),
+                        0.15 * pe,
+                    );
+                }
+                let ix = card.left + cp;
+                let iy = ry + (row_h - icon_sz) / 2;
+                draw_icon(hdc, self.app_icons[i], ix, iy, icon_sz);
+
+                let tw = self.s(34);
+                let th = self.s(19);
+                let tgl_rc = RECT { left: row_right - tw, top: ry + (row_h - th) / 2, right: row_right, bottom: ry + (row_h + th) / 2 };
+                let inst_w = self.s(48);
+                let inst_h = self.s(24);
+                let inst_rc = RECT { left: tgl_rc.left - self.s(10) - inst_w, top: ry + (row_h - inst_h) / 2, right: tgl_rc.left - self.s(10), bottom: ry + (row_h + inst_h) / 2 };
+                let site_w = self.s(44);
+                let site_rc = RECT { left: inst_rc.left - self.s(6) - site_w, top: ry + (row_h - inst_h) / 2, right: inst_rc.left - self.s(6), bottom: ry + (row_h + inst_h) / 2 };
+
+                let tx = ix + icon_sz + self.s(10);
+                let tr = site_rc.left - self.s(10);
+                draw_rect_text(
+                    hdc,
+                    APPS[i].name,
+                    RECT { left: tx, top: ry + self.s(5), right: tr, bottom: ry + row_h / 2 + self.s(2) },
+                    self.fonts.small_bold,
+                    COL_TEXT,
+                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+                );
+                let sub = if self.app_installed[i] { "Installed" } else { APPS[i].tag };
+                draw_rect_text(
+                    hdc,
+                    sub,
+                    RECT { left: tx, top: ry + row_h / 2, right: tr, bottom: r_bot - self.s(4) },
+                    self.fonts.small,
+                    if self.app_installed[i] { rgb(0x2F, 0x7D, 0x54) } else { COL_TEXT_MUTED },
+                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+                );
+
+                self.paint_glass_button(hdc, VID_APP_SITE_BASE + i as i32, site_rc, "Web", self.fonts.small, COL_TEXT_MUTED, RGB_WHITE, 0.44, pe);
+                self.paint_glass_button(hdc, VID_APP_INSTALL_BASE + i as i32, inst_rc, "Get", self.fonts.small_bold, COL_TEXT, RGB_WHITE, 0.66, pe);
+                let ta = self.anim(VID_APP_TOGGLE_BASE + i as i32);
+                self.paint_toggle(None, tgl_rc, self.app_toggle_anim[i], ta.hover, pe);
+
+                if r_bot > list_top + self.s(6) && ry < list_bot - self.s(6) {
+                    let clamp_r = |r: RECT| RECT {
+                        left: r.left,
+                        top: r.top.max(list_top),
+                        right: r.right,
+                        bottom: r.bottom.min(list_bot),
+                    };
+                    self.hits.push(HitZone { id: VID_APP_SITE_BASE + i as i32, rc: clamp_r(site_rc) });
+                    self.hits.push(HitZone { id: VID_APP_INSTALL_BASE + i as i32, rc: clamp_r(inst_rc) });
+                    self.hits.push(HitZone { id: VID_APP_TOGGLE_BASE + i as i32, rc: clamp_r(tgl_rc) });
+                }
+            }
+            ry = r_bot;
+        }
+        self.surface.clip_y = None;
+        SelectClipRgn(hdc, None);
+        let _ = DeleteObject(clip);
+
+        self.paint_scrollbar(card.right - self.s(7), list_top + self.s(2), list_bot - self.s(2), self.scroll_y[pi], self.max_scroll[pi], pe);
+    }
+
+    unsafe fn paint_tools_stage(&mut self, hdc: HDC, stage: RECT, slide_y: i32, pe: f32) {
+        self.max_scroll[Page::Tools.index()] = 0.0;
+        let ([c1, c2, c3], [rec_f, npi_f, list_f]) = self.tools_rects(stage, slide_y);
+        let cp = self.s(14);
+
+        // Card 1: BSOD Analysis
+        self.surface.draw_glass_panel(c1, self.s(14) as f32, RGB_WHITE, 0.72, 0.90, None, pe, 0.06);
+        let b2_w = self.s(108);
+        let b1_w = self.s(88);
+        let bh = self.s(28);
+        let b_top = c1.top + (c1.bottom - c1.top - bh) / 2;
+        let b2 = RECT { left: c1.right - cp - b2_w, top: b_top, right: c1.right - cp, bottom: b_top + bh };
+        let b1 = RECT { left: b2.left - self.s(8) - b1_w, top: b_top, right: b2.left - self.s(8), bottom: b_top + bh };
+        draw_rect_text(
+            hdc,
+            "蓝屏分析 · Minidump / Event 1001",
+            RECT { left: c1.left + cp, top: c1.top + self.s(13), right: b1.left - self.s(10), bottom: c1.top + self.s(33) },
+            self.fonts.small_bold,
+            COL_TEXT,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+        );
+        draw_rect_text(
+            hdc,
+            &self.bsod_status,
+            RECT { left: c1.left + cp, top: c1.top + self.s(36), right: b1.left - self.s(10), bottom: c1.bottom - self.s(12) },
+            self.fonts.small,
+            COL_TEXT_MUTED,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+        );
+        self.paint_glass_button(hdc, VID_TOOL_BSOD_SCAN, b1, "Scan BSOD", self.fonts.small_bold, COL_TEXT, RGB_WHITE, 0.76, pe);
+        self.paint_glass_button(hdc, VID_TOOL_BSOD_OPEN, b2, "Open Minidump", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.56, pe);
+        self.hits.push(HitZone { id: VID_TOOL_BSOD_SCAN, rc: b1 });
+        self.hits.push(HitZone { id: VID_TOOL_BSOD_OPEN, rc: b2 });
+
+        // Card 2: NVIDIA App Recording Path
+        self.surface.draw_glass_panel(c2, self.s(14) as f32, RGB_WHITE, 0.72, 0.90, None, pe, 0.06);
+        draw_rect_text(
+            hdc,
+            "NVIDIA App 录制路径迁移",
+            RECT { left: c2.left + cp, top: c2.top + self.s(10), right: c2.left + cp + self.s(190), bottom: c2.top + self.s(28) },
+            self.fonts.small_bold,
+            COL_TEXT,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+        );
+        draw_rect_text(
+            hdc,
+            &self.rec_current_path,
+            RECT { left: c2.left + cp + self.s(194), top: c2.top + self.s(10), right: c2.right - cp, bottom: c2.top + self.s(28) },
+            self.fonts.small,
+            COL_TEXT_MUTED,
+            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+        );
+        self.surface.draw_round_rect(rec_f, self.s(8) as f32, Rgb(0xFA, 0xFB, 0xFD), 0.96 * pe);
+        self.surface.draw_round_rect_border(rec_f, self.s(8) as f32, 1.0, Rgb(0xC5, 0xCE, 0xDB), 0.85 * pe);
+        let rb = RECT { left: rec_f.right + self.s(8), top: rec_f.top, right: c2.right - cp, bottom: rec_f.bottom };
+        self.paint_glass_button(hdc, VID_TOOL_REC_BROWSE, rb, "Browse", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.hits.push(HitZone { id: VID_TOOL_REC_BROWSE, rc: rb });
+
+        let row2_y = c2.top + self.s(76);
+        let tw = self.s(32);
+        let th = self.s(18);
+        let m_tgl = RECT { left: c2.left + cp, top: row2_y + (bh - th) / 2, right: c2.left + cp + tw, bottom: row2_y + (bh + th) / 2 };
+        let t_tgl = RECT { left: m_tgl.right + self.s(80), top: m_tgl.top, right: m_tgl.right + self.s(80) + tw, bottom: m_tgl.bottom };
+        self.paint_toggle(None, m_tgl, self.rec_move_anim, self.anim(VID_TOOL_REC_MOVE).hover, pe);
+        self.paint_toggle(None, t_tgl, self.rec_temp_anim, self.anim(VID_TOOL_REC_TEMP).hover, pe);
+        draw_rect_text(hdc, "Move files", RECT { left: m_tgl.right + self.s(6), top: row2_y, right: t_tgl.left - self.s(4), bottom: row2_y + bh }, self.fonts.small, COL_TEXT_SUB, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
+        draw_rect_text(hdc, "Sync Temp", RECT { left: t_tgl.right + self.s(6), top: row2_y, right: t_tgl.right + self.s(86), bottom: row2_y + bh }, self.fonts.small, COL_TEXT_SUB, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
+        self.hits.push(HitZone { id: VID_TOOL_REC_MOVE, rc: m_tgl });
+        self.hits.push(HitZone { id: VID_TOOL_REC_TEMP, rc: t_tgl });
+
+        let ra = RECT { left: c2.right - cp - self.s(68), top: row2_y, right: c2.right - cp, bottom: row2_y + bh };
+        let rr = RECT { left: ra.left - self.s(8) - self.s(68), top: row2_y, right: ra.left - self.s(8), bottom: row2_y + bh };
+        self.paint_glass_button(hdc, VID_TOOL_REC_REFRESH, rr, "Refresh", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.56, pe);
+        self.paint_glass_button(hdc, VID_TOOL_REC_APPLY, ra, "Apply", self.fonts.small_bold, COL_TEXT, RGB_WHITE, 0.76, pe);
+        self.hits.push(HitZone { id: VID_TOOL_REC_REFRESH, rc: rr });
+        self.hits.push(HitZone { id: VID_TOOL_REC_APPLY, rc: ra });
+
+        // Card 3: NVIDIA Overlay (NPI)
+        self.surface.draw_glass_panel(c3, self.s(14) as f32, RGB_WHITE, 0.72, 0.90, None, pe, 0.06);
+        let no_w = self.s(78);
+        let nd_w = self.s(78);
+        let nh = self.s(26);
+        let no = RECT { left: c3.right - cp - no_w, top: c3.top + self.s(11), right: c3.right - cp, bottom: c3.top + self.s(11) + nh };
+        let nd = RECT { left: no.left - self.s(6) - nd_w, top: no.top, right: no.left - self.s(6), bottom: no.bottom };
+        draw_rect_text(
+            hdc,
+            "NVIDIA 覆盖层开关 (NPI)",
+            RECT { left: c3.left + cp, top: no.top, right: nd.left - self.s(8), bottom: no.bottom },
+            self.fonts.small_bold,
+            COL_TEXT,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+        );
+        let dl_lbl = if tools::has_embedded_npi() { "Extract" } else { "Download" };
+        self.paint_glass_button(hdc, VID_TOOL_NPI_DL, nd, dl_lbl, self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.paint_glass_button(hdc, VID_TOOL_NPI_OPEN, no, "Open NPI", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.hits.push(HitZone { id: VID_TOOL_NPI_DL, rc: nd });
+        self.hits.push(HitZone { id: VID_TOOL_NPI_OPEN, rc: no });
+
+        self.surface.draw_round_rect(npi_f, self.s(8) as f32, Rgb(0xFA, 0xFB, 0xFD), 0.96 * pe);
+        self.surface.draw_round_rect_border(npi_f, self.s(8) as f32, 1.0, Rgb(0xC5, 0xCE, 0xDB), 0.85 * pe);
+        let nb = RECT { left: npi_f.right + self.s(8), top: npi_f.top, right: npi_f.right + self.s(8) + self.s(56), bottom: npi_f.bottom };
+        let ns = RECT { left: nb.right + self.s(6), top: npi_f.top, right: c3.right - cp, bottom: npi_f.bottom };
+        self.paint_glass_button(hdc, VID_TOOL_NPI_BROWSE, nb, "EXE", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.paint_glass_button(hdc, VID_TOOL_NPI_SCAN, ns, "Scan", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.hits.push(HitZone { id: VID_TOOL_NPI_BROWSE, rc: nb });
+        self.hits.push(HitZone { id: VID_TOOL_NPI_SCAN, rc: ns });
+
+        let ab_y = c3.top + self.s(81);
+        let inner_w = c3.right - c3.left - cp * 2;
+        let ab_w = (inner_w - self.s(16)) / 3;
+        let a1 = RECT { left: c3.left + cp, top: ab_y, right: c3.left + cp + ab_w, bottom: ab_y + nh };
+        let a2 = RECT { left: a1.right + self.s(8), top: ab_y, right: a1.right + self.s(8) + ab_w, bottom: ab_y + nh };
+        let a3 = RECT { left: a2.right + self.s(8), top: ab_y, right: c3.right - cp, bottom: ab_y + nh };
+        self.paint_glass_button(hdc, VID_TOOL_NPI_DISABLE, a1, "Disable", self.fonts.small_bold, rgb(0xA8, 0x34, 0x34), Rgb(0xFD, 0xEC, 0xEC), 0.72, pe);
+        self.paint_glass_button(hdc, VID_TOOL_NPI_WHITELIST, a2, "Allow", self.fonts.small_bold, rgb(0x2D, 0x5B, 0x88), Rgb(0xEC, 0xF3, 0xFC), 0.72, pe);
+        self.paint_glass_button(hdc, VID_TOOL_NPI_DEFAULT, a3, "Default", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, pe);
+        self.hits.push(HitZone { id: VID_TOOL_NPI_DISABLE, rc: a1 });
+        self.hits.push(HitZone { id: VID_TOOL_NPI_WHITELIST, rc: a2 });
+        self.hits.push(HitZone { id: VID_TOOL_NPI_DEFAULT, rc: a3 });
+
+        self.surface.draw_round_rect(list_f, self.s(10) as f32, Rgb(0xFA, 0xFB, 0xFD), 0.94 * pe);
+        self.surface.draw_round_rect_border(list_f, self.s(10) as f32, 1.0, Rgb(0xD0, 0xD7, 0xE2), 0.80 * pe);
+    }
+
+    unsafe fn paint_logs_stage(&mut self, hdc: HDC, stage: RECT, slide_y: i32, pe: f32) {
+        let card_rc = self.logs_card_rect(stage, slide_y);
+        self.surface.draw_glass_panel(card_rc, self.s(14) as f32, RGB_WHITE, 0.72, 0.90, None, pe, 0.07);
+
+        let bar_top = card_rc.bottom + self.s(10);
+        let bh = self.s(28);
+        let (l_cnt, w_cnt, e_cnt) = logger::stats();
+        draw_rect_text(
+            hdc,
+            &format!("{l_cnt} 行 · {w_cnt} 警 · {e_cnt} 错"),
+            RECT { left: stage.left + self.s(4), top: bar_top, right: stage.left + self.s(220), bottom: bar_top + bh },
+            self.fonts.small,
+            COL_TEXT_MUTED,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+        );
+
+        let btns = [
+            (VID_LOG_CLEAR, "Clear", self.s(60)),
+            (VID_LOG_DIR, "Folder", self.s(64)),
+            (VID_LOG_EXPORT, "Export", self.s(68)),
+            (VID_LOG_COPY, "Copy", self.s(60)),
+        ];
+        let mut rx = stage.right;
+        for (id, lbl, bw) in btns {
+            let rc = RECT { left: rx - bw, top: bar_top, right: rx, bottom: bar_top + bh };
+            let fg = if id == VID_LOG_CLEAR { rgb(0xA8, 0x34, 0x34) } else { COL_TEXT };
+            let tint = if id == VID_LOG_CLEAR { Rgb(0xFD, 0xEC, 0xEC) } else { RGB_WHITE };
+            let alpha = if id == VID_LOG_EXPORT { 0.76 } else { 0.60 };
+            self.paint_glass_button(hdc, id, rc, lbl, self.fonts.small_bold, fg, tint, alpha, pe);
+            self.hits.push(HitZone { id, rc });
+            rx = rc.left - self.s(8);
+        }
+    }
+
     unsafe fn paint(&mut self, hdc_screen: HDC) {
         let w = self.client_w.max(1);
         let h = self.client_h.max(1);
@@ -1922,39 +2394,37 @@ impl AppState {
 
         // 2. Left vertical frosted-glass banner
         let sb = self.sidebar_rect();
-        self.surface.draw_glass_panel(sb, self.s(16) as f32, RGB_WHITE, 0.62, 0.92, None, 1.0, 0.08);
+        self.surface.draw_glass_panel(sb, self.s(14) as f32, RGB_WHITE, 0.62, 0.92, None, 1.0, 0.08);
 
         // Sliding liquid-glass active nav pill
-        let nav_y0 = sb.top + self.s(86);
-        let nav_h = self.s(40);
-        let nav_step = self.s(48);
+        let nav_y0 = sb.top + self.s(74);
+        let nav_h = self.s(36);
+        let nav_step = self.s(42);
         let ind_y = nav_y0 as f32 + self.nav_ind_pos * nav_step as f32;
         let ind_rc = RECT {
-            left: sb.left + self.s(10),
+            left: sb.left + self.s(8),
             top: ind_y.round() as i32,
-            right: sb.right - self.s(10),
+            right: sb.right - self.s(8),
             bottom: (ind_y + nav_h as f32).round() as i32,
         };
-        self.surface.draw_glass_panel(ind_rc, self.s(12) as f32, RGB_WHITE, 0.78, 0.95, None, 1.0, 0.06);
+        self.surface.draw_glass_panel(ind_rc, self.s(10) as f32, RGB_WHITE, 0.78, 0.95, None, 1.0, 0.06);
 
-        // Prepare GDI DC attached to our 32-bit DIB
         let mem_dc = CreateCompatibleDC(hdc_screen);
         let old_bmp = SelectObject(mem_dc, self.surface.bmp);
 
-        // Pre-collect text/icon draws on sidebar so pixel blending & text stay layered cleanly
         // Brand square
-        let badge = RECT { left: sb.left + self.s(16), top: sb.top + self.s(18), right: sb.left + self.s(48), bottom: sb.top + self.s(50) };
-        self.surface.draw_round_shadow(badge, self.s(10) as f32, 6.0, 2.0, 0.14);
-        self.surface.draw_round_rect(badge, self.s(10) as f32, RGB_INK, 0.92);
-        self.surface.draw_round_rect_border(badge, self.s(10) as f32, 1.0, RGB_WHITE, 0.35);
+        let badge = RECT { left: sb.left + self.s(13), top: sb.top + self.s(16), right: sb.left + self.s(41), bottom: sb.top + self.s(44) };
+        self.surface.draw_round_shadow(badge, self.s(9) as f32, 5.0, 2.0, 0.14);
+        self.surface.draw_round_rect(badge, self.s(9) as f32, RGB_INK, 0.92);
+        self.surface.draw_round_rect_border(badge, self.s(9) as f32, 1.0, RGB_WHITE, 0.35);
 
-        // Nav hover tints (under text)
+        // Nav hover tints
         for (i, &pg) in NAV_PAGES.iter().enumerate() {
             let id = pg.nav_id();
-            let nr = RECT { left: sb.left + self.s(10), top: nav_y0 + i as i32 * nav_step, right: sb.right - self.s(10), bottom: nav_y0 + i as i32 * nav_step + nav_h };
+            let nr = RECT { left: sb.left + self.s(8), top: nav_y0 + i as i32 * nav_step, right: sb.right - self.s(8), bottom: nav_y0 + i as i32 * nav_step + nav_h };
             let a = self.anim(id);
             if pg != self.page && a.hover > 0.01 {
-                self.surface.draw_round_rect(nr, self.s(12) as f32, RGB_WHITE, 0.36 * a.hover);
+                self.surface.draw_round_rect(nr, self.s(10) as f32, RGB_WHITE, 0.36 * a.hover);
             }
             self.hits.push(HitZone { id, rc: nr });
         }
@@ -1962,23 +2432,26 @@ impl AppState {
         // Sidebar status dot
         let (ok, skip, issue) = self.summary_counts();
         let dot_col = if self.running { RGB_STEEL } else if issue > 0 { RGB_AMBER } else { RGB_TOGGLE_ON };
-        let sb_dot_rc = RECT { left: sb.left + self.s(18), top: sb.bottom - self.s(42), right: sb.left + self.s(25), bottom: sb.bottom - self.s(35) };
+        let sb_dot_rc = RECT { left: sb.left + self.s(14), top: sb.bottom - self.s(26), right: sb.left + self.s(21), bottom: sb.bottom - self.s(19) };
         self.surface.draw_round_rect(sb_dot_rc, self.s(4) as f32, dot_col, 0.95);
 
-        // 3. Stage header icons (Settings Gear + Minimize + Close)
+        // 3. Stage header icons (Settings Gear ONLY on Optimize + Minimize + Close)
         let stage = self.stage_rect();
-        let icon_sz = self.s(32);
-        let icon_gap = self.s(8);
+        let icon_sz = self.s(28);
+        let icon_gap = self.s(6);
         let close_rc = RECT { left: stage.right - icon_sz, top: stage.top + self.s(6), right: stage.right, bottom: stage.top + self.s(6) + icon_sz };
         let min_rc = RECT { left: close_rc.left - icon_gap - icon_sz, top: close_rc.top, right: close_rc.left - icon_gap, bottom: close_rc.bottom };
         let gear_rc = RECT { left: min_rc.left - icon_gap - icon_sz, top: close_rc.top, right: min_rc.left - icon_gap, bottom: close_rc.bottom };
 
-        // Draw circular/rounded glass header buttons
-        let a_gear = self.anim(ID_SETTINGS_TOGGLE);
-        let g_rc = self.btn_rect_press(gear_rc, a_gear);
-        let g_fill = if self.settings_open { 0.88 } else { 0.56 + a_gear.hover * 0.24 };
-        let g_sheen = if a_gear.hover > 0.05 && a_gear.sheen > -0.2 && a_gear.sheen < 1.3 { Some(a_gear.sheen) } else { None };
-        self.surface.draw_glass_panel(g_rc, icon_sz as f32 * 0.5, RGB_WHITE, g_fill, 0.90, g_sheen, 1.0, 0.07);
+        let show_gear = self.page == Page::Optimize;
+        let mut g_rc = gear_rc;
+        if show_gear {
+            let a_gear = self.anim(ID_SETTINGS_TOGGLE);
+            g_rc = self.btn_rect_press(gear_rc, a_gear);
+            let g_fill = if self.settings_open { 0.88 } else { 0.56 + a_gear.hover * 0.24 };
+            let g_sheen = if a_gear.hover > 0.05 && a_gear.sheen > -0.2 && a_gear.sheen < 1.3 { Some(a_gear.sheen) } else { None };
+            self.surface.draw_glass_panel(g_rc, icon_sz as f32 * 0.5, RGB_WHITE, g_fill, 0.90, g_sheen, 1.0, 0.07);
+        }
 
         let a_min = self.anim(VID_WIN_MIN);
         let m_rc = self.btn_rect_press(min_rc, a_min);
@@ -1991,107 +2464,24 @@ impl AppState {
 
         // 4. Main stage page content (animated cross-fade + vertical slide)
         let pe = ease_out_cubic(self.page_anim);
-        let slide_y = ((1.0 - pe) * self.s(14) as f32).round() as i32;
-        let is_hero = self.page != Page::Logs;
-
-        if is_hero {
-            let cx = (stage.left + stage.right) as f32 * 0.5;
-            let cy = (stage.top + stage.bottom) as f32 * 0.5 - self.s(6) as f32 + slide_y as f32;
-
-            // Subtle concentric liquid-glass halo ring behind the Start button
-            let a_start = self.anim(VID_HERO_START);
-            let breath = if self.running { (self.pulse_phase.sin() * 0.5 + 0.5) * 6.0 } else { 0.0 };
-            let outer_w = self.s(268) as f32 + a_start.hover * self.s(10) as f32 + breath;
-            let outer_h = self.s(110) as f32 + a_start.hover * self.s(6) as f32 + breath * 0.6;
-            let halo_rc = RECT {
-                left: (cx - outer_w * 0.5).round() as i32,
-                top: (cy - outer_h * 0.5).round() as i32,
-                right: (cx + outer_w * 0.5).round() as i32,
-                bottom: (cy + outer_h * 0.5).round() as i32,
-            };
-            self.surface.draw_glass_panel(halo_rc, outer_h * 0.5, RGB_WHITE, 0.24 + a_start.hover * 0.08, 0.68, None, pe, 0.05);
-
-            // Hero SINGLE Liquid Glass `Start` button
-            let bw = self.s(216);
-            let bh = self.s(66);
-            let start_rc = RECT {
-                left: (cx - bw as f32 * 0.5).round() as i32,
-                top: (cy - bh as f32 * 0.5).round() as i32,
-                right: (cx + bw as f32 * 0.5).round() as i32,
-                bottom: (cy + bh as f32 * 0.5).round() as i32,
-            };
-            let sb_rc = self.btn_rect_press(start_rc, a_start);
-            let s_sheen = if a_start.hover > 0.04 && a_start.sheen > -0.2 && a_start.sheen < 1.35 {
-                Some(a_start.sheen)
-            } else {
-                None
-            };
-            let s_fill = 0.72 + a_start.hover * 0.16 - a_start.press * 0.06;
-            self.surface.draw_glass_panel(
-                sb_rc,
-                (sb_rc.bottom - sb_rc.top) as f32 * 0.5,
-                RGB_WHITE,
-                s_fill.clamp(0.55, 0.94),
-                0.96,
-                s_sheen,
-                pe,
-                (0.11 + a_start.hover * 0.05 - a_start.press * 0.05).max(0.02),
-            );
-
-            // Running progress bar subtly tucked right beneath the Start capsule
-            if self.running {
-                let p_w = self.s(180);
-                let p_y = start_rc.bottom + self.s(24);
-                let ptr = RECT { left: (cx as i32) - p_w / 2, top: p_y, right: (cx as i32) + p_w / 2, bottom: p_y + self.s(4) };
-                self.surface.draw_round_rect(ptr, 2.0, RGB_TOGGLE_OFF, 0.8 * pe);
-                let frac = if self.job_total > 0 {
-                    (self.job_done as f32 / self.job_total as f32).clamp(0.06, 0.98)
-                } else {
-                    0.25
-                };
-                let fw = (p_w as f32 * frac).round() as i32;
-                self.surface.draw_round_rect(RECT { left: ptr.left, top: ptr.top, right: ptr.left + fw, bottom: ptr.bottom }, 2.0, RGB_STEEL, 0.92 * pe);
-            }
-
-            if self.settings_anim < 0.05 {
-                self.hits.push(HitZone { id: VID_HERO_START, rc: start_rc });
-            }
-        } else {
-            // Logs page: frosted glass console frame + single Export pill button
-            let header_h = self.s(54);
-            let btn_area = self.s(56);
-            let card_rc = RECT {
-                left: stage.left,
-                top: stage.top + header_h + slide_y,
-                right: stage.right,
-                bottom: stage.bottom - btn_area + slide_y,
-            };
-            self.surface.draw_glass_panel(card_rc, self.s(16) as f32, RGB_WHITE, 0.72, 0.90, None, pe, 0.07);
-
-            let exp_w = self.s(132);
-            let exp_h = self.s(36);
-            let exp_rc = RECT {
-                left: (stage.left + stage.right - exp_w) / 2,
-                top: stage.bottom - exp_h - self.s(6) + slide_y,
-                right: (stage.left + stage.right + exp_w) / 2,
-                bottom: stage.bottom - self.s(6) + slide_y,
-            };
-            self.paint_glass_button(mem_dc, VID_LOG_EXPORT, exp_rc, "Export", self.fonts.body_bold, COL_TEXT, RGB_WHITE, 0.72, pe);
-            if self.settings_anim < 0.05 {
-                self.hits.push(HitZone { id: VID_LOG_EXPORT, rc: exp_rc });
-            }
+        let slide_y = ((1.0 - pe) * self.s(12) as f32).round() as i32;
+        match self.page {
+            Page::Optimize => self.paint_optimize_stage(mem_dc, stage, slide_y, pe, ok, skip, issue),
+            Page::Apps => self.paint_apps_stage(mem_dc, stage, slide_y, pe),
+            Page::Tools => self.paint_tools_stage(mem_dc, stage, slide_y, pe),
+            Page::Logs => self.paint_logs_stage(mem_dc, stage, slide_y, pe),
         }
 
-        // Now paint crisp GDI text & vector icons for sidebar, header & hero stage
+        // Sidebar bolt icon
         let bx = badge.left;
         let by = badge.top;
         let bolt = [
-            POINT { x: bx + self.s(18), y: by + self.s(6) },
-            POINT { x: bx + self.s(9), y: by + self.s(18) },
-            POINT { x: bx + self.s(15), y: by + self.s(18) },
-            POINT { x: bx + self.s(13), y: by + self.s(26) },
-            POINT { x: bx + self.s(22), y: by + self.s(14) },
-            POINT { x: bx + self.s(16), y: by + self.s(14) },
+            POINT { x: bx + self.s(16), y: by + self.s(5) },
+            POINT { x: bx + self.s(8), y: by + self.s(16) },
+            POINT { x: bx + self.s(13), y: by + self.s(16) },
+            POINT { x: bx + self.s(11), y: by + self.s(23) },
+            POINT { x: bx + self.s(20), y: by + self.s(12) },
+            POINT { x: bx + self.s(15), y: by + self.s(12) },
         ];
         let wb = CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF));
         let wp = CreatePen(PS_SOLID, 1, rgb(0xFF, 0xFF, 0xFF));
@@ -2106,7 +2496,7 @@ impl AppState {
         draw_rect_text(
             mem_dc,
             "一键优化",
-            RECT { left: sb.left + self.s(56), top: sb.top + self.s(18), right: sb.right - self.s(8), bottom: sb.top + self.s(36) },
+            RECT { left: sb.left + self.s(49), top: sb.top + self.s(15), right: sb.right - self.s(6), bottom: sb.top + self.s(31) },
             self.fonts.section,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2114,7 +2504,7 @@ impl AppState {
         draw_rect_text(
             mem_dc,
             &format!("v{APP_VERSION}"),
-            RECT { left: sb.left + self.s(56), top: sb.top + self.s(34), right: sb.right - self.s(8), bottom: sb.top + self.s(50) },
+            RECT { left: sb.left + self.s(49), top: sb.top + self.s(30), right: sb.right - self.s(6), bottom: sb.top + self.s(44) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2124,17 +2514,17 @@ impl AppState {
         for (i, &pg) in NAV_PAGES.iter().enumerate() {
             let active = pg == self.page;
             let nr = RECT {
-                left: sb.left + self.s(10),
+                left: sb.left + self.s(8),
                 top: nav_y0 + i as i32 * nav_step,
-                right: sb.right - self.s(10),
+                right: sb.right - self.s(8),
                 bottom: nav_y0 + i as i32 * nav_step + nav_h,
             };
             let fg = if active { COL_TEXT } else { COL_TEXT_SUB };
-            draw_nav_icon(mem_dc, pg.nav_id(), nr.left + self.s(22), (nr.top + nr.bottom) / 2, self.dpi, fg);
+            draw_nav_icon(mem_dc, pg.nav_id(), nr.left + self.s(20), (nr.top + nr.bottom) / 2, self.dpi, fg);
             draw_rect_text(
                 mem_dc,
                 nav_labels[i],
-                RECT { left: nr.left + self.s(42), top: nr.top, right: nr.right - self.s(18), bottom: nr.bottom },
+                RECT { left: nr.left + self.s(38), top: nr.top, right: nr.right - self.s(14), bottom: nr.bottom },
                 if active { self.fonts.body_bold } else { self.fonts.body },
                 fg,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2142,7 +2532,7 @@ impl AppState {
             if pg == Page::Logs {
                 let (_l, w_cnt, e_cnt) = logger::stats();
                 if e_cnt > 0 || w_cnt > 0 {
-                    let dot = RECT { left: nr.right - self.s(16), top: (nr.top + nr.bottom) / 2 - self.s(3), right: nr.right - self.s(10), bottom: (nr.top + nr.bottom) / 2 + self.s(3) };
+                    let dot = RECT { left: nr.right - self.s(14), top: (nr.top + nr.bottom) / 2 - self.s(3), right: nr.right - self.s(8), bottom: (nr.top + nr.bottom) / 2 + self.s(3) };
                     let dc = if e_cnt > 0 { RGB_DANGER } else { RGB_AMBER };
                     let db = CreateSolidBrush(rgb(dc.0, dc.1, dc.2));
                     let dp = CreatePen(PS_SOLID, 1, rgb(dc.0, dc.1, dc.2));
@@ -2157,7 +2547,7 @@ impl AppState {
             }
         }
 
-        // Sidebar bottom status
+        // Single clean bottom status line
         let sb_status = if self.running {
             format!("执行中 {}/{}", (self.job_done + 1).min(self.job_total.max(1)), self.job_total.max(1))
         } else if issue > 0 {
@@ -2170,18 +2560,10 @@ impl AppState {
         draw_rect_text(
             mem_dc,
             &sb_status,
-            RECT { left: sb.left + self.s(32), top: sb.bottom - self.s(49), right: sb.right - self.s(10), bottom: sb.bottom - self.s(28) },
+            RECT { left: sb.left + self.s(26), top: sb.bottom - self.s(32), right: sb.right - self.s(8), bottom: sb.bottom - self.s(12) },
             self.fonts.small,
             COL_TEXT_SUB,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-        );
-        draw_rect_text(
-            mem_dc,
-            "Administrator",
-            RECT { left: sb.left + self.s(18), top: sb.bottom - self.s(29), right: sb.right - self.s(10), bottom: sb.bottom - self.s(12) },
-            self.fonts.small,
-            COL_TEXT_MUTED,
-            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
 
         // Stage Header title
@@ -2189,7 +2571,7 @@ impl AppState {
         draw_rect_text(
             mem_dc,
             pt_cn,
-            RECT { left: stage.left + self.s(6), top: stage.top + self.s(4), right: stage.left + self.s(76), bottom: stage.top + self.s(38) },
+            RECT { left: stage.left + self.s(4), top: stage.top + self.s(4), right: stage.left + self.s(64), bottom: stage.top + self.s(36) },
             self.fonts.title,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2197,22 +2579,25 @@ impl AppState {
         draw_rect_text(
             mem_dc,
             pt_en,
-            RECT { left: stage.left + self.s(54), top: stage.top + self.s(9), right: stage.left + self.s(180), bottom: stage.top + self.s(38) },
+            RECT { left: stage.left + self.s(48), top: stage.top + self.s(8), right: stage.left + self.s(160), bottom: stage.top + self.s(36) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
 
         // Header icon glyphs
-        draw_gear_icon(
-            mem_dc,
-            (g_rc.left + g_rc.right) as f32 * 0.5,
-            (g_rc.top + g_rc.bottom) as f32 * 0.5,
-            self.s(8) as f32,
-            self.gear_angle,
-            COL_TEXT,
-            self.s(1).max(1),
-        );
+        if show_gear {
+            draw_gear_icon(
+                mem_dc,
+                (g_rc.left + g_rc.right) as f32 * 0.5,
+                (g_rc.top + g_rc.bottom) as f32 * 0.5,
+                self.s(7) as f32,
+                self.gear_angle,
+                COL_TEXT,
+                self.s(1).max(1),
+            );
+            self.hits.push(HitZone { id: ID_SETTINGS_TOGGLE, rc: gear_rc });
+        }
         draw_win_icon(mem_dc, VID_WIN_MIN, (m_rc.left + m_rc.right) / 2, (m_rc.top + m_rc.bottom) / 2, self.dpi, COL_TEXT_SUB);
         draw_win_icon(
             mem_dc,
@@ -2222,91 +2607,14 @@ impl AppState {
             self.dpi,
             if a_cls.hover > 0.35 { rgb(0xFF, 0xFF, 0xFF) } else { COL_TEXT_SUB },
         );
-
-        // Hero page text (Start button label + calm caption + subtle bottom log line)
-        if is_hero {
-            let cx = (stage.left + stage.right) as f32 * 0.5;
-            let cy = (stage.top + stage.bottom) as f32 * 0.5 - self.s(6) as f32 + slide_y as f32;
-            let a_start = self.anim(VID_HERO_START);
-            let bw = self.s(216);
-            let bh = self.s(66);
-            let start_rc = self.btn_rect_press(
-                RECT {
-                    left: (cx - bw as f32 * 0.5).round() as i32,
-                    top: (cy - bh as f32 * 0.5).round() as i32,
-                    right: (cx + bw as f32 * 0.5).round() as i32,
-                    bottom: (cy + bh as f32 * 0.5).round() as i32,
-                },
-                a_start,
-            );
-            let start_txt = if self.running {
-                format!("{}/{}", (self.job_done + 1).min(self.job_total.max(1)), self.job_total.max(1))
-            } else {
-                "Start".to_string()
-            };
-            let btn_fg = if self.running { rgb(RGB_STEEL.0, RGB_STEEL.1, RGB_STEEL.2) } else { COL_TEXT };
-            draw_rect_text(mem_dc, &start_txt, start_rc, self.fonts.hero, btn_fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
-
-            let sub_txt = if self.running {
-                self.job_label.clone()
-            } else {
-                match self.page {
-                    Page::Optimize => {
-                        if ok + skip + issue > 0 {
-                            format!("Done {ok}  ·  Skip {skip}  ·  Issue {issue}")
-                        } else {
-                            format!("{} / {STEP_COUNT} items enabled", self.selected_opt_count())
-                        }
-                    }
-                    Page::Apps => {
-                        let inst = self.app_installed.iter().filter(|&&v| v).count();
-                        format!("{} / {APP_COUNT} selected  ·  {inst} installed", self.selected_app_count())
-                    }
-                    Page::Tools => self.bsod_status.clone(),
-                    Page::Logs => String::new(),
-                }
-            };
-            draw_rect_text(
-                mem_dc,
-                &sub_txt,
-                RECT {
-                    left: stage.left + self.s(32),
-                    top: (cy + bh as f32 * 0.5).round() as i32 + self.s(34),
-                    right: stage.right - self.s(32),
-                    bottom: (cy + bh as f32 * 0.5).round() as i32 + self.s(56),
-                },
-                self.fonts.small,
-                COL_TEXT_MUTED,
-                (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-            );
-
-            // Quiet latest log line floating softly at the bottom
-            let log_line = if self.last_log_ts.is_empty() {
-                self.last_log_text.clone()
-            } else {
-                format!("[{}]  {}", self.last_log_ts, self.last_log_text)
-            };
-            draw_rect_text(
-                mem_dc,
-                &log_line,
-                RECT { left: stage.left + self.s(14), top: stage.bottom - self.s(26), right: stage.right - self.s(14), bottom: stage.bottom - self.s(6) },
-                self.fonts.small,
-                COL_TEXT_MUTED,
-                (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-            );
-        }
-
-        // Always allow clicking header buttons when drawer is closed or open
-        self.hits.push(HitZone { id: ID_SETTINGS_TOGGLE, rc: gear_rc });
         self.hits.push(HitZone { id: VID_WIN_MIN, rc: min_rc });
         self.hits.push(HitZone { id: VID_WIN_CLOSE, rc: close_rc });
 
-        // 5. Slide-in frosted liquid-glass Settings drawer (overlays right side cleanly)
-        if self.settings_anim > 0.01 {
+        // 5. Slide-in frosted liquid-glass Settings drawer (Optimize page ONLY)
+        if self.page == Page::Optimize && self.settings_anim > 0.01 {
             let sa = ease_out_cubic(self.settings_anim);
             let dr = self.drawer_rect_at(self.settings_anim);
 
-            // Subtle frosted veil over the stage behind the drawer (click to close)
             self.surface.fill_rect_alpha(
                 RECT { left: sb.right, top: 0, right: w, bottom: h },
                 Rgb(0xD8, 0xDF, 0xE8),
@@ -2318,12 +2626,11 @@ impl AppState {
             self.hits.push(HitZone { id: VID_WIN_CLOSE, rc: close_rc });
             self.hits.push(HitZone { id: ID_SETTINGS_TOGGLE, rc: gear_rc });
 
-            // Floating liquid-glass drawer panel
-            self.surface.draw_glass_panel(dr, self.s(16) as f32, RGB_WHITE, 0.78, 0.96, None, sa, 0.16);
+            self.surface.draw_glass_panel(dr, self.s(14) as f32, RGB_WHITE, 0.80, 0.96, None, sa, 0.16);
             self.paint_settings_drawer(mem_dc, dr, sa);
         }
 
-        // Subtle crisp outer rim highlight for true rounded liquid-glass window feel
+        // Crisp outer rim highlight for true rounded liquid-glass window feel
         self.surface.draw_window_outer_rim(self.s(WIN_CORNER_R) as f32);
 
         let _ = BitBlt(hdc_screen, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -2332,9 +2639,9 @@ impl AppState {
     }
 
     unsafe fn paint_settings_drawer(&mut self, hdc: HDC, dr: RECT, op: f32) {
-        let cp = self.s(20);
-        let hdr_h = self.s(54);
-        let close_sz = self.s(28);
+        let cp = self.s(16);
+        let hdr_h = self.s(46);
+        let close_sz = self.s(26);
         let cls_rc = RECT {
             left: dr.right - cp - close_sz,
             top: dr.top + (hdr_h - close_sz) / 2,
@@ -2347,403 +2654,138 @@ impl AppState {
         draw_win_icon(hdc, VID_WIN_CLOSE, (c_rc.left + c_rc.right) / 2, (c_rc.top + c_rc.bottom) / 2, self.dpi, COL_TEXT_SUB);
         self.hits.push(HitZone { id: VID_SETTINGS_CLOSE, rc: cls_rc });
 
-        let (hdr_title, hdr_meta) = match self.page {
-            Page::Optimize => ("优化项设置", format!("{}/{} 已开启", self.selected_opt_count(), STEP_COUNT)),
-            Page::Apps => ("软件安装设置", format!("{}/{} 已勾选", self.selected_app_count(), APP_COUNT)),
-            Page::Tools => ("工具配置", "3 项实用工具".to_string()),
-            Page::Logs => ("日志操作", {
-                let (l, w_c, e_c) = logger::stats();
-                format!("{l} 行 · {w_c} 警 · {e_c} 错")
-            }),
-        };
         draw_rect_text(
             hdc,
-            hdr_title,
-            RECT { left: dr.left + cp, top: dr.top + self.s(10), right: cls_rc.left - self.s(8), bottom: dr.top + self.s(30) },
+            "优化项设置",
+            RECT { left: dr.left + cp, top: dr.top + self.s(7), right: cls_rc.left - self.s(8), bottom: dr.top + self.s(25) },
             self.fonts.section,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
         draw_rect_text(
             hdc,
-            &hdr_meta,
-            RECT { left: dr.left + cp, top: dr.top + self.s(28), right: cls_rc.left - self.s(8), bottom: dr.top + self.s(46) },
+            &format!("{}/{} 已开启", self.selected_opt_count(), STEP_COUNT),
+            RECT { left: dr.left + cp, top: dr.top + self.s(24), right: cls_rc.left - self.s(8), bottom: dr.top + self.s(40) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
-        // Header hairline divider
         self.surface.fill_rect_alpha(
             RECT { left: dr.left + cp, top: dr.top + hdr_h, right: dr.right - cp, bottom: dr.top + hdr_h + 1 },
             Rgb(0x9A, 0xA6, 0xB8),
             0.22 * op,
         );
 
-        let content_top = dr.top + hdr_h + self.s(10);
-        let content_bot = dr.bottom - self.s(14);
-        let content_h = (content_bot - content_top).max(1);
-        let inner_w = dr.right - dr.left - cp * 2;
-        let pi = self.page.index();
+        let content_top = dr.top + hdr_h + self.s(9);
+        let content_bot = dr.bottom - self.s(12);
+        let pi = Page::Optimize.index();
 
-        match self.page {
-            Page::Optimize => {
-                // Quick selection chips
-                let chip_h = self.s(26);
-                let chips = [
-                    (VID_OPT_ALL, "All", self.s(54)),
-                    (VID_OPT_NONE, "None", self.s(62)),
-                    (VID_OPT_SYS, "System", self.s(72)),
-                ];
-                let mut cx = dr.left + cp;
-                for (cid, clbl, cw) in chips {
-                    let crc = RECT { left: cx, top: content_top, right: cx + cw, bottom: content_top + chip_h };
-                    self.paint_glass_button(hdc, cid, crc, clbl, self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                    self.hits.push(HitZone { id: cid, rc: crc });
-                    cx += cw + self.s(8);
-                }
+        let chip_h = self.s(24);
+        let chips = [
+            (VID_OPT_ALL, "All", self.s(48)),
+            (VID_OPT_NONE, "None", self.s(56)),
+            (VID_OPT_SYS, "System", self.s(66)),
+        ];
+        let mut cx = dr.left + cp;
+        for (cid, clbl, cw) in chips {
+            let crc = RECT { left: cx, top: content_top, right: cx + cw, bottom: content_top + chip_h };
+            self.paint_glass_button(hdc, cid, crc, clbl, self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
+            self.hits.push(HitZone { id: cid, rc: crc });
+            cx += cw + self.s(6);
+        }
 
-                let list_top = content_top + chip_h + self.s(12);
-                let list_h = (content_bot - list_top).max(1);
-                let row_h = self.s(46);
-                let sub_h = self.s(32);
-                let total_h = STEP_COUNT as i32 * row_h + sub_h;
-                self.max_scroll[pi] = (total_h - list_h).max(0) as f32;
-                let sy = self.scroll_y[pi].round() as i32;
+        let list_top = content_top + chip_h + self.s(9);
+        let list_h = (content_bot - list_top).max(1);
+        let row_h = self.s(42);
+        let sub_h = self.s(28);
+        let total_h = STEP_COUNT as i32 * row_h + sub_h;
+        self.max_scroll[pi] = (total_h - list_h).max(0) as f32;
+        let sy = self.scroll_y[pi].round() as i32;
+        let row_right = dr.right - cp - if self.max_scroll[pi] > 1.0 { self.s(9) } else { 0 };
 
-                let clip = CreateRoundRectRgn(dr.left + 4, list_top, dr.right - 4, content_bot, 8, 8);
-                SelectClipRgn(hdc, clip);
-                self.surface.clip_y = Some((list_top, content_bot));
-                let mut ry = list_top - sy;
-                for i in 0..STEP_COUNT {
-                    let r_bot = ry + row_h;
-                    if r_bot >= list_top && ry <= content_bot {
-                        let tw = self.s(36);
-                        let th = self.s(20);
-                        let tgl_rc = RECT { left: dr.right - cp - tw, top: ry + (row_h - th) / 2, right: dr.right - cp, bottom: ry + (row_h + th) / 2 };
-                        let run_w = self.s(38);
-                        let run_h = self.s(22);
-                        let run_rc = RECT { left: tgl_rc.left - self.s(8) - run_w, top: ry + (row_h - run_h) / 2, right: tgl_rc.left - self.s(8), bottom: ry + (row_h + run_h) / 2 };
-                        let text_r = run_rc.left - self.s(8);
-
-                        if i > 0 {
-                            self.surface.fill_rect_alpha(
-                                RECT { left: dr.left + cp, top: ry, right: dr.right - cp, bottom: ry + 1 },
-                                Rgb(0x9A, 0xA6, 0xB8),
-                                0.16 * op,
-                            );
-                        }
-                        draw_rect_text(
-                            hdc,
-                            STEP_META[i].label,
-                            RECT { left: dr.left + cp, top: ry + self.s(5), right: text_r, bottom: ry + row_h / 2 + self.s(2) },
-                            self.fonts.small_bold,
-                            if self.step_checked[i] { COL_TEXT } else { COL_TEXT_MUTED },
-                            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-                        );
-                        draw_rect_text(
-                            hdc,
-                            STEP_META[i].hint,
-                            RECT { left: dr.left + cp, top: ry + row_h / 2, right: text_r, bottom: r_bot - self.s(4) },
-                            self.fonts.small,
-                            COL_TEXT_MUTED,
-                            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-                        );
-
-                        self.paint_glass_button(hdc, VID_OPT_RUN_BASE + i as i32, run_rc, "Run", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.56, op);
-                        let t_anim = self.anim(VID_OPT_TOGGLE_BASE + i as i32);
-                        self.paint_toggle(None, tgl_rc, self.step_toggle_anim[i], t_anim.hover, op);
-
-                        if ry >= list_top - self.s(12) && r_bot <= content_bot + self.s(12) {
-                            self.hits.push(HitZone { id: VID_OPT_RUN_BASE + i as i32, rc: run_rc });
-                            self.hits.push(HitZone { id: VID_OPT_TOGGLE_BASE + i as i32, rc: tgl_rc });
-                        }
-                    }
-                    ry = r_bot;
-                    if i == 11 {
-                        let s_bot = ry + sub_h;
-                        if s_bot >= list_top && ry <= content_bot {
-                            let tw = self.s(32);
-                            let th = self.s(18);
-                            let tgl_rc = RECT { left: dr.right - cp - tw, top: ry + (sub_h - th) / 2, right: dr.right - cp, bottom: ry + (sub_h + th) / 2 };
-                            draw_rect_text(
-                                hdc,
-                                "↳ Include NVIDIA App",
-                                RECT { left: dr.left + cp + self.s(8), top: ry, right: tgl_rc.left - self.s(8), bottom: s_bot },
-                                self.fonts.small,
-                                COL_TEXT_SUB,
-                                (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-                            );
-                            let nt_a = self.anim(VID_OPT_NVIDIA_APP);
-                            self.paint_toggle(None, tgl_rc, self.nvidia_toggle_anim, nt_a.hover, op);
-                            if ry >= list_top && s_bot <= content_bot {
-                                self.hits.push(HitZone { id: VID_OPT_NVIDIA_APP, rc: tgl_rc });
-                            }
-                        }
-                        ry = s_bot;
-                    }
-                }
-                self.surface.clip_y = None;
-                SelectClipRgn(hdc, None);
-                let _ = DeleteObject(clip);
-            }
-            Page::Apps => {
-                let chip_h = self.s(26);
-                let all_rc = RECT { left: dr.left + cp, top: content_top, right: dr.left + cp + self.s(54), bottom: content_top + chip_h };
-                let none_rc = RECT { left: all_rc.right + self.s(8), top: content_top, right: all_rc.right + self.s(70), bottom: content_top + chip_h };
-                self.paint_glass_button(hdc, VID_APP_ALL, all_rc, "All", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.paint_glass_button(hdc, VID_APP_NONE, none_rc, "None", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.hits.push(HitZone { id: VID_APP_ALL, rc: all_rc });
-                self.hits.push(HitZone { id: VID_APP_NONE, rc: none_rc });
-
-                let stw = self.s(34);
-                let sth = self.s(18);
-                let stgl = RECT { left: dr.right - cp - stw, top: content_top + (chip_h - sth) / 2, right: dr.right - cp, bottom: content_top + (chip_h + sth) / 2 };
-                draw_rect_text(
-                    hdc,
-                    "Silent",
-                    RECT { left: none_rc.right + self.s(8), top: content_top, right: stgl.left - self.s(6), bottom: content_top + chip_h },
-                    self.fonts.small,
-                    COL_TEXT_SUB,
-                    (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
-                );
-                let sa = self.anim(VID_APP_SILENT);
-                self.paint_toggle(None, stgl, self.silent_toggle_anim, sa.hover, op);
-                self.hits.push(HitZone { id: VID_APP_SILENT, rc: stgl });
-
-                let list_top = content_top + chip_h + self.s(12);
-                let list_h = (content_bot - list_top).max(1);
-                let row_h = self.s(48);
-                let total_h = APP_COUNT as i32 * row_h;
-                self.max_scroll[pi] = (total_h - list_h).max(0) as f32;
-                let sy = self.scroll_y[pi].round() as i32;
-
-                let clip = CreateRoundRectRgn(dr.left + 4, list_top, dr.right - 4, content_bot, 8, 8);
-                SelectClipRgn(hdc, clip);
-                self.surface.clip_y = Some((list_top, content_bot));
-                let icon_sz = self.s(26);
-                let mut ry = list_top - sy;
-                for i in 0..APP_COUNT {
-                    let r_bot = ry + row_h;
-                    if r_bot >= list_top && ry <= content_bot {
-                        if i > 0 {
-                            self.surface.fill_rect_alpha(
-                                RECT { left: dr.left + cp, top: ry, right: dr.right - cp, bottom: ry + 1 },
-                                Rgb(0x9A, 0xA6, 0xB8),
-                                0.16 * op,
-                            );
-                        }
-                        let ix = dr.left + cp;
-                        let iy = ry + (row_h - icon_sz) / 2;
-                        draw_icon(hdc, self.app_icons[i], ix, iy, icon_sz);
-
-                        let tw = self.s(34);
-                        let th = self.s(19);
-                        let tgl_rc = RECT { left: dr.right - cp - tw, top: ry + (row_h - th) / 2, right: dr.right - cp, bottom: ry + (row_h + th) / 2 };
-                        let inst_w = self.s(42);
-                        let inst_h = self.s(22);
-                        let inst_rc = RECT { left: tgl_rc.left - self.s(8) - inst_w, top: ry + (row_h - inst_h) / 2, right: tgl_rc.left - self.s(8), bottom: ry + (row_h + inst_h) / 2 };
-                        let site_w = self.s(36);
-                        let site_rc = RECT { left: inst_rc.left - self.s(6) - site_w, top: ry + (row_h - inst_h) / 2, right: inst_rc.left - self.s(6), bottom: ry + (row_h + inst_h) / 2 };
-
-                        let tx = ix + icon_sz + self.s(10);
-                        let tr = site_rc.left - self.s(6);
-                        draw_rect_text(
-                            hdc,
-                            APPS[i].name,
-                            RECT { left: tx, top: ry + self.s(6), right: tr, bottom: ry + row_h / 2 + self.s(2) },
-                            self.fonts.small_bold,
-                            COL_TEXT,
-                            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-                        );
-                        let sub = if self.app_installed[i] { "Installed" } else { APPS[i].tag };
-                        draw_rect_text(
-                            hdc,
-                            sub,
-                            RECT { left: tx, top: ry + row_h / 2, right: tr, bottom: r_bot - self.s(5) },
-                            self.fonts.small,
-                            if self.app_installed[i] { rgb(0x2F, 0x7D, 0x54) } else { COL_TEXT_MUTED },
-                            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-                        );
-
-                        self.paint_glass_button(hdc, VID_APP_SITE_BASE + i as i32, site_rc, "Web", self.fonts.small, COL_TEXT_MUTED, RGB_WHITE, 0.40, op);
-                        self.paint_glass_button(hdc, VID_APP_INSTALL_BASE + i as i32, inst_rc, "Get", self.fonts.small_bold, COL_TEXT, RGB_WHITE, 0.62, op);
-                        let ta = self.anim(VID_APP_TOGGLE_BASE + i as i32);
-                        self.paint_toggle(None, tgl_rc, self.app_toggle_anim[i], ta.hover, op);
-
-                        if ry >= list_top - self.s(10) && r_bot <= content_bot + self.s(10) {
-                            self.hits.push(HitZone { id: VID_APP_SITE_BASE + i as i32, rc: site_rc });
-                            self.hits.push(HitZone { id: VID_APP_INSTALL_BASE + i as i32, rc: inst_rc });
-                            self.hits.push(HitZone { id: VID_APP_TOGGLE_BASE + i as i32, rc: tgl_rc });
-                        }
-                    }
-                    ry = r_bot;
-                }
-                self.surface.clip_y = None;
-                SelectClipRgn(hdc, None);
-                let _ = DeleteObject(clip);
-            }
-            Page::Tools => {
-                self.max_scroll[pi] = 0.0;
-                let base_y = dr.top + hdr_h + self.s(4);
-
-                // Section 1: BSOD
-                draw_rect_text(
-                    hdc,
-                    "蓝屏分析 · Minidump / Event 1001",
-                    RECT { left: dr.left + cp, top: base_y + self.s(8), right: dr.right - cp, bottom: base_y + self.s(26) },
-                    self.fonts.small_bold,
-                    COL_TEXT,
-                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
-                );
-                draw_rect_text(
-                    hdc,
-                    &self.bsod_status,
-                    RECT { left: dr.left + cp, top: base_y + self.s(28), right: dr.right - cp, bottom: base_y + self.s(48) },
-                    self.fonts.small,
-                    COL_TEXT_MUTED,
-                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-                );
-                let b1 = RECT { left: dr.left + cp, top: base_y + self.s(54), right: dr.left + cp + self.s(96), bottom: base_y + self.s(82) };
-                let b2 = RECT { left: b1.right + self.s(8), top: b1.top, right: b1.right + self.s(132), bottom: b1.bottom };
-                self.paint_glass_button(hdc, VID_TOOL_BSOD_SCAN, b1, "Scan BSOD", self.fonts.small_bold, COL_TEXT, RGB_WHITE, 0.72, op);
-                self.paint_glass_button(hdc, VID_TOOL_BSOD_OPEN, b2, "Open Minidump", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.56, op);
-                self.hits.push(HitZone { id: VID_TOOL_BSOD_SCAN, rc: b1 });
-                self.hits.push(HitZone { id: VID_TOOL_BSOD_OPEN, rc: b2 });
-
-                // Divider
-                self.surface.fill_rect_alpha(
-                    RECT { left: dr.left + cp, top: base_y + self.s(98), right: dr.right - cp, bottom: base_y + self.s(99) },
-                    Rgb(0x9A, 0xA6, 0xB8),
-                    0.20 * op,
-                );
-
-                // Section 2: NVIDIA Recording Path
-                draw_rect_text(
-                    hdc,
-                    "NVIDIA App 录制路径迁移",
-                    RECT { left: dr.left + cp, top: base_y + self.s(110), right: dr.right - cp, bottom: base_y + self.s(128) },
-                    self.fonts.small_bold,
-                    COL_TEXT,
-                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
-                );
-                draw_rect_text(
-                    hdc,
-                    &self.rec_current_path,
-                    RECT { left: dr.left + cp, top: base_y + self.s(130), right: dr.right - cp, bottom: base_y + self.s(148) },
-                    self.fonts.small,
-                    COL_TEXT_MUTED,
-                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-                );
-                let browse_w = self.s(64);
-                let rec_y = base_y + self.s(154);
-                let rec_ew = (inner_w - browse_w - self.s(8)).max(self.s(100));
-                self.surface.draw_round_rect(RECT { left: dr.left + cp, top: rec_y, right: dr.left + cp + rec_ew, bottom: rec_y + self.s(30) }, self.s(8) as f32, Rgb(0xFA, 0xFB, 0xFD), 0.96 * op);
-                self.surface.draw_round_rect_border(RECT { left: dr.left + cp, top: rec_y, right: dr.left + cp + rec_ew, bottom: rec_y + self.s(30) }, self.s(8) as f32, 1.0, Rgb(0xC5, 0xCE, 0xDB), 0.85 * op);
-                let rb = RECT { left: dr.left + cp + rec_ew + self.s(8), top: rec_y, right: dr.right - cp, bottom: rec_y + self.s(30) };
-                self.paint_glass_button(hdc, VID_TOOL_REC_BROWSE, rb, "Browse", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.hits.push(HitZone { id: VID_TOOL_REC_BROWSE, rc: rb });
-
-                // Two compact toggles
-                let ty = rec_y + self.s(38);
-                let tw = self.s(32);
+        let clip = CreateRoundRectRgn(dr.left + 4, list_top, dr.right - 4, content_bot, 8, 8);
+        SelectClipRgn(hdc, clip);
+        self.surface.clip_y = Some((list_top, content_bot));
+        let mut ry = list_top - sy;
+        for i in 0..STEP_COUNT {
+            let r_bot = ry + row_h;
+            if r_bot >= list_top && ry <= content_bot {
+                let tw = self.s(34);
                 let th = self.s(18);
-                let m_tgl = RECT { left: dr.left + cp, top: ty, right: dr.left + cp + tw, bottom: ty + th };
-                let t_tgl = RECT { left: dr.left + cp + inner_w / 2, top: ty, right: dr.left + cp + inner_w / 2 + tw, bottom: ty + th };
-                self.paint_toggle(None, m_tgl, self.rec_move_anim, self.anim(VID_TOOL_REC_MOVE).hover, op);
-                self.paint_toggle(None, t_tgl, self.rec_temp_anim, self.anim(VID_TOOL_REC_TEMP).hover, op);
-                draw_rect_text(hdc, "Move files", RECT { left: m_tgl.right + self.s(6), top: ty, right: t_tgl.left - self.s(4), bottom: ty + th }, self.fonts.small, COL_TEXT_SUB, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
-                draw_rect_text(hdc, "Sync Temp", RECT { left: t_tgl.right + self.s(6), top: ty, right: dr.right - cp, bottom: ty + th }, self.fonts.small, COL_TEXT_SUB, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
-                self.hits.push(HitZone { id: VID_TOOL_REC_MOVE, rc: m_tgl });
-                self.hits.push(HitZone { id: VID_TOOL_REC_TEMP, rc: t_tgl });
+                let tgl_rc = RECT { left: row_right - tw, top: ry + (row_h - th) / 2, right: row_right, bottom: ry + (row_h + th) / 2 };
+                let run_w = self.s(36);
+                let run_h = self.s(21);
+                let run_rc = RECT { left: tgl_rc.left - self.s(7) - run_w, top: ry + (row_h - run_h) / 2, right: tgl_rc.left - self.s(7), bottom: ry + (row_h + run_h) / 2 };
+                let text_r = run_rc.left - self.s(6);
 
-                let ra = RECT { left: dr.left + cp, top: ty + self.s(26), right: dr.left + cp + self.s(96), bottom: ty + self.s(54) };
-                let rr = RECT { left: ra.right + self.s(8), top: ra.top, right: ra.right + self.s(86), bottom: ra.bottom };
-                self.paint_glass_button(hdc, VID_TOOL_REC_APPLY, ra, "Apply", self.fonts.small_bold, COL_TEXT, RGB_WHITE, 0.72, op);
-                self.paint_glass_button(hdc, VID_TOOL_REC_REFRESH, rr, "Refresh", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.56, op);
-                self.hits.push(HitZone { id: VID_TOOL_REC_APPLY, rc: ra });
-                self.hits.push(HitZone { id: VID_TOOL_REC_REFRESH, rc: rr });
-
-                // Divider
-                self.surface.fill_rect_alpha(
-                    RECT { left: dr.left + cp, top: base_y + self.s(260), right: dr.right - cp, bottom: base_y + self.s(261) },
-                    Rgb(0x9A, 0xA6, 0xB8),
-                    0.20 * op,
-                );
-
-                // Section 3: NVIDIA Overlay (NPI)
-                draw_rect_text(
-                    hdc,
-                    "NVIDIA 覆盖层开关 (NPI)",
-                    RECT { left: dr.left + cp, top: base_y + self.s(272), right: dr.right - cp, bottom: base_y + self.s(290) },
-                    self.fonts.small_bold,
-                    COL_TEXT,
-                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
-                );
-                let nd = RECT { left: dr.left + cp, top: base_y + self.s(296), right: dr.left + cp + self.s(86), bottom: base_y + self.s(322) };
-                let no = RECT { left: nd.right + self.s(8), top: nd.top, right: nd.right + self.s(86), bottom: nd.bottom };
-                let dl_lbl = if tools::has_embedded_npi() { "Extract" } else { "Download" };
-                self.paint_glass_button(hdc, VID_TOOL_NPI_DL, nd, dl_lbl, self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.paint_glass_button(hdc, VID_TOOL_NPI_OPEN, no, "Open NPI", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.hits.push(HitZone { id: VID_TOOL_NPI_DL, rc: nd });
-                self.hits.push(HitZone { id: VID_TOOL_NPI_OPEN, rc: no });
-
-                let npi_y = base_y + self.s(338);
-                let npi_ew = (inner_w - self.s(134)).max(self.s(80));
-                self.surface.draw_round_rect(RECT { left: dr.left + cp, top: npi_y, right: dr.left + cp + npi_ew, bottom: npi_y + self.s(30) }, self.s(8) as f32, Rgb(0xFA, 0xFB, 0xFD), 0.96 * op);
-                self.surface.draw_round_rect_border(RECT { left: dr.left + cp, top: npi_y, right: dr.left + cp + npi_ew, bottom: npi_y + self.s(30) }, self.s(8) as f32, 1.0, Rgb(0xC5, 0xCE, 0xDB), 0.85 * op);
-                let nb = RECT { left: dr.left + cp + npi_ew + self.s(8), top: npi_y, right: dr.left + cp + npi_ew + self.s(66), bottom: npi_y + self.s(30) };
-                let ns = RECT { left: nb.right + self.s(6), top: npi_y, right: dr.right - cp, bottom: npi_y + self.s(30) };
-                self.paint_glass_button(hdc, VID_TOOL_NPI_BROWSE, nb, "EXE", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.paint_glass_button(hdc, VID_TOOL_NPI_SCAN, ns, "Scan", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.hits.push(HitZone { id: VID_TOOL_NPI_BROWSE, rc: nb });
-                self.hits.push(HitZone { id: VID_TOOL_NPI_SCAN, rc: ns });
-
-                let ab_y = base_y + self.s(378);
-                let ab_w = (inner_w - self.s(16)) / 3;
-                let a1 = RECT { left: dr.left + cp, top: ab_y, right: dr.left + cp + ab_w, bottom: ab_y + self.s(28) };
-                let a2 = RECT { left: a1.right + self.s(8), top: ab_y, right: a1.right + self.s(8) + ab_w, bottom: ab_y + self.s(28) };
-                let a3 = RECT { left: a2.right + self.s(8), top: ab_y, right: dr.right - cp, bottom: ab_y + self.s(28) };
-                self.paint_glass_button(hdc, VID_TOOL_NPI_DISABLE, a1, "Disable", self.fonts.small_bold, rgb(0xA8, 0x34, 0x34), Rgb(0xFD, 0xEC, 0xEC), 0.72, op);
-                self.paint_glass_button(hdc, VID_TOOL_NPI_WHITELIST, a2, "Allow", self.fonts.small_bold, rgb(0x2D, 0x5B, 0x88), Rgb(0xEC, 0xF3, 0xFC), 0.72, op);
-                self.paint_glass_button(hdc, VID_TOOL_NPI_DEFAULT, a3, "Default", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.58, op);
-                self.hits.push(HitZone { id: VID_TOOL_NPI_DISABLE, rc: a1 });
-                self.hits.push(HitZone { id: VID_TOOL_NPI_WHITELIST, rc: a2 });
-                self.hits.push(HitZone { id: VID_TOOL_NPI_DEFAULT, rc: a3 });
-
-                let list_y = base_y + self.s(418);
-                let list_h = (dr.bottom - self.s(22) - list_y).max(self.s(76));
-                self.surface.draw_round_rect(RECT { left: dr.left + cp, top: list_y, right: dr.right - cp, bottom: list_y + list_h }, self.s(10) as f32, Rgb(0xFA, 0xFB, 0xFD), 0.94 * op);
-                self.surface.draw_round_rect_border(RECT { left: dr.left + cp, top: list_y, right: dr.right - cp, bottom: list_y + list_h }, self.s(10) as f32, 1.0, Rgb(0xD0, 0xD7, 0xE2), 0.80 * op);
-            }
-            Page::Logs => {
-                self.max_scroll[pi] = 0.0;
-                let mut y = content_top + self.s(8);
-                let btn_h = self.s(40);
-                let btns = [
-                    (VID_LOG_COPY, "Copy All Logs"),
-                    (VID_LOG_EXPORT, "Export to File…"),
-                    (VID_LOG_DIR, "Open Log Folder"),
-                    (VID_LOG_CLEAR, "Clear View"),
-                ];
-                for (id, lbl) in btns {
-                    let rc = RECT { left: dr.left + cp, top: y, right: dr.right - cp, bottom: y + btn_h };
-                    let fg = if id == VID_LOG_CLEAR { rgb(0xA8, 0x34, 0x34) } else { COL_TEXT };
-                    self.paint_glass_button(hdc, id, rc, lbl, self.fonts.body_bold, fg, RGB_WHITE, 0.64, op);
-                    self.hits.push(HitZone { id, rc });
-                    y += btn_h + self.s(10);
+                if i > 0 {
+                    self.surface.fill_rect_alpha(
+                        RECT { left: dr.left + cp, top: ry, right: row_right, bottom: ry + 1 },
+                        Rgb(0x9A, 0xA6, 0xB8),
+                        0.15 * op,
+                    );
                 }
-                let path_txt = format!("File:\n{}", logger::current_log_path().display());
                 draw_rect_text(
                     hdc,
-                    &path_txt,
-                    RECT { left: dr.left + cp, top: y + self.s(10), right: dr.right - cp, bottom: content_bot.min(y + self.s(90)) },
+                    STEP_META[i].label,
+                    RECT { left: dr.left + cp, top: ry + self.s(4), right: text_r, bottom: ry + row_h / 2 + self.s(1) },
+                    self.fonts.small_bold,
+                    if self.step_checked[i] { COL_TEXT } else { COL_TEXT_MUTED },
+                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+                );
+                draw_rect_text(
+                    hdc,
+                    STEP_META[i].hint,
+                    RECT { left: dr.left + cp, top: ry + row_h / 2, right: text_r, bottom: r_bot - self.s(3) },
                     self.fonts.small,
                     COL_TEXT_MUTED,
-                    (DT_LEFT | DT_WORDBREAK).0,
+                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
                 );
+
+                self.paint_glass_button(hdc, VID_OPT_RUN_BASE + i as i32, run_rc, "Run", self.fonts.small_bold, COL_TEXT_SUB, RGB_WHITE, 0.56, op);
+                let t_anim = self.anim(VID_OPT_TOGGLE_BASE + i as i32);
+                self.paint_toggle(None, tgl_rc, self.step_toggle_anim[i], t_anim.hover, op);
+
+                if r_bot > list_top + self.s(6) && ry < content_bot - self.s(6) {
+                    let clamp_r = |r: RECT| RECT {
+                        left: r.left,
+                        top: r.top.max(list_top),
+                        right: r.right,
+                        bottom: r.bottom.min(content_bot),
+                    };
+                    self.hits.push(HitZone { id: VID_OPT_RUN_BASE + i as i32, rc: clamp_r(run_rc) });
+                    self.hits.push(HitZone { id: VID_OPT_TOGGLE_BASE + i as i32, rc: clamp_r(tgl_rc) });
+                }
+            }
+            ry = r_bot;
+            if i == 11 {
+                let s_bot = ry + sub_h;
+                if s_bot >= list_top && ry <= content_bot {
+                    let tw = self.s(30);
+                    let th = self.s(17);
+                    let tgl_rc = RECT { left: row_right - tw, top: ry + (sub_h - th) / 2, right: row_right, bottom: ry + (sub_h + th) / 2 };
+                    draw_rect_text(
+                        hdc,
+                        "↳ Include NVIDIA App",
+                        RECT { left: dr.left + cp + self.s(8), top: ry, right: tgl_rc.left - self.s(8), bottom: s_bot },
+                        self.fonts.small,
+                        COL_TEXT_SUB,
+                        (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+                    );
+                    let nt_a = self.anim(VID_OPT_NVIDIA_APP);
+                    self.paint_toggle(None, tgl_rc, self.nvidia_toggle_anim, nt_a.hover, op);
+                    if ry >= list_top && s_bot <= content_bot {
+                        self.hits.push(HitZone { id: VID_OPT_NVIDIA_APP, rc: tgl_rc });
+                    }
+                }
+                ry = s_bot;
             }
         }
-        let _ = content_h;
+        self.surface.clip_y = None;
+        SelectClipRgn(hdc, None);
+        let _ = DeleteObject(clip);
+
+        self.paint_scrollbar(dr.right - self.s(7), list_top + self.s(2), content_bot - self.s(2), self.scroll_y[pi], self.max_scroll[pi], op);
     }
 
     fn hit_test(&self, x: i32, y: i32) -> i32 {
@@ -2971,6 +3013,21 @@ unsafe fn dispatch_action(hwnd: HWND, id: i32) {
         VID_APP_ALL => APP.with(|c| { if let Ok(mut g) = c.try_borrow_mut() { if let Some(a) = g.as_mut() { a.app_checked = [true; APP_COUNT]; a.start_timer(); } } }),
         VID_APP_NONE => APP.with(|c| { if let Ok(mut g) = c.try_borrow_mut() { if let Some(a) = g.as_mut() { a.app_checked = [false; APP_COUNT]; a.start_timer(); } } }),
         VID_APP_SILENT => APP.with(|c| { if let Ok(mut g) = c.try_borrow_mut() { if let Some(a) = g.as_mut() { a.app_silent_checked = !a.app_silent_checked; a.start_timer(); } } }),
+        VID_APP_BATCH => {
+            if RUNNING.load(Ordering::SeqCst) {
+                return;
+            }
+            let (idxs, silent) = APP.with(|c| {
+                c.try_borrow().ok().and_then(|g| g.as_ref().map(|a| {
+                    ((0..APP_COUNT).filter(|&i| a.app_checked[i]).collect::<Vec<_>>(), a.app_silent_checked)
+                })).unwrap_or_default()
+            });
+            if idxs.is_empty() {
+                push_log("请先开启至少 1 款软件。");
+            } else {
+                act = Action::AppsBatch(idxs, silent);
+            }
+        }
         x if (VID_APP_TOGGLE_BASE..VID_APP_TOGGLE_BASE + APP_COUNT as i32).contains(&x) => {
             let idx = (x - VID_APP_TOGGLE_BASE) as usize;
             APP.with(|c| { if let Ok(mut g) = c.try_borrow_mut() { if let Some(a) = g.as_mut() { a.app_checked[idx] = !a.app_checked[idx]; a.start_timer(); } } });
@@ -3257,9 +3314,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         return false;
                     }
                     let sb = a.sidebar_rect();
-                    let top_bar_h = a.s(54);
+                    let top_bar_h = a.s(46);
                     // Allow dragging from top header band or blank sidebar space
-                    (pt.y >= 0 && pt.y < top_bar_h) || (pt.x >= sb.left && pt.x <= sb.right && pt.y < sb.top + a.s(80))
+                    (pt.y >= 0 && pt.y < top_bar_h) || (pt.x >= sb.left && pt.x <= sb.right && pt.y < sb.top + a.s(68))
                 });
                 if is_caption { LRESULT(HTCAPTION as isize) } else { LRESULT(HTCLIENT as isize) }
             }
@@ -3440,7 +3497,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 APP.with(|cell| {
                     if let Ok(mut g) = cell.try_borrow_mut() {
                         if let Some(a) = g.as_mut() {
-                            if a.settings_open && a.max_scroll[a.page.index()] > 0.0 {
+                            let can_scroll = a.page == Page::Apps || (a.page == Page::Optimize && a.settings_open);
+                            if can_scroll && a.max_scroll[a.page.index()] > 0.0 {
                                 let pi = a.page.index();
                                 a.scroll_target[pi] = (a.scroll_target[pi] - delta * 0.45).clamp(0.0, a.max_scroll[pi]);
                                 a.start_timer();
