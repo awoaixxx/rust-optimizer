@@ -41,20 +41,26 @@ public static class WinCap {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $fullExe = (Resolve-Path $ExePath).Path
-Write-Host "Starting $fullExe ..."
-$proc = Start-Process -FilePath $fullExe -PassThru
+$exeDir = Split-Path -Parent $fullExe
+$crashLog = Join-Path $env:TEMP "winui3-crash.log"
+if (Test-Path $crashLog) { Remove-Item $crashLog -Force -ErrorAction SilentlyContinue }
+Write-Host "Starting $fullExe (cwd: $exeDir) ..."
+$proc = Start-Process -FilePath $fullExe -WorkingDirectory $exeDir -PassThru
 
-# 1. Wait for main window handle (up to 20s for WebView2 startup)
+# 1. Wait for main window handle (up to 20s)
 $hwnd = [IntPtr]::Zero
 for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 500
     $proc.Refresh()
     if ($proc.HasExited) {
-        $crashLog = Join-Path $env:TEMP "winui3-crash.log"
         if (Test-Path $crashLog) {
             Write-Host "=== winui3-crash.log ==="
             Get-Content $crashLog -Raw | Write-Host
+        } else {
+            Write-Host "=== winui3-crash.log NOT created ==="
         }
+        Write-Host "=== Key files in $exeDir ==="
+        Get-ChildItem $exeDir -File | Where-Object { $_.Name -match '\.(pri|xbf|exe|dll|json)$' } | Select-Object -First 30 Name, Length | Format-Table | Out-String | Write-Host
         Write-Host "=== Recent Application Event Log ==="
         Get-WinEvent -LogName Application -MaxEvents 8 -ErrorAction SilentlyContinue |
             Where-Object { $_.TimeCreated -gt (Get-Date).AddMinutes(-2) } |
