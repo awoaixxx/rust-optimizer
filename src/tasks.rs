@@ -70,13 +70,49 @@ fn temp_dir() -> PathBuf {
     d
 }
 
+/// Payloads are embedded zstd-compressed; decompress into the temp dir.
 fn write_payload(name: &str, bytes: &[u8]) -> Option<PathBuf> {
     if bytes.is_empty() {
         return None;
     }
+    let raw = zstd::bulk::decompress(bytes, 600_000_000).ok()?;
     let p = temp_dir().join(name);
-    std::fs::write(&p, bytes).ok()?;
+    std::fs::write(&p, raw).ok()?;
     Some(p)
+}
+
+/// Unpack a directory-tree payload (see build.rs pack_tree) under temp/<name>.
+fn write_tree(name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let raw = zstd::bulk::decompress(bytes, 900_000_000).ok()?;
+    let root = temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).ok()?;
+    let mut pos = 0usize;
+    let take = |pos: &mut usize, n: usize| -> Option<&[u8]> {
+        let s = raw.get(*pos..*pos + n)?;
+        *pos += n;
+        Some(s)
+    };
+    let count = u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?);
+    for _ in 0..count {
+        let plen = u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?) as usize;
+        let rel = String::from_utf8_lossy(take(&mut pos, plen)?).into_owned();
+        let dlen = u64::from_le_bytes(take(&mut pos, 8)?.try_into().ok()?) as usize;
+        let data = take(&mut pos, dlen)?;
+        // payload paths are build-time generated; still refuse traversal
+        if rel.contains("..") {
+            return None;
+        }
+        let dest = root.join(rel.replace('/', "\\"));
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).ok()?;
+        }
+        std::fs::write(&dest, data).ok()?;
+    }
+    Some(root)
 }
 
 /// Download with the curl.exe bundled with Windows 10/11.
@@ -400,69 +436,98 @@ pub fn step9_runtimes(log: Log) {
         }
     }
 
-    // .NET Framework 4.8 (DirectX_Repair 范围内的 .NET 部分; 3.5 是第 10 项)
+    // .NET Framework 4.8: Win10 1903+/Win11 ship it in-box, so the 121 MB
+    // offline installer is no longer embedded (v0.1.1 slimming). Only when
+    // actually missing do we fetch the official package online.
     let (_, rel) = ps(
         "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full' -ErrorAction SilentlyContinue).Release",
     );
     let release: u32 = rel.trim().parse().unwrap_or(0);
     if release >= 528040 {
         log(format!("  .NET Framework 4.8+ 已存在 (Release {release})，跳过"));
-    } else if let Some(exe) = write_payload("ndp48.exe", payload::NDP48) {
-        run_installer(log, &exe, &["/q", "/norestart"], ".NET Framework 4.8");
     } else {
-        log("  .NET 4.8 内置包缺失（构建时未下载 payload）".into());
+        log("  .NET Framework 4.8 缺失，联网下载微软官方离线包...".into());
+        let dest = temp_dir().join("ndp48.exe");
+        if download(log, "https://go.microsoft.com/fwlink/?linkid=2088631", &dest, None) {
+            run_installer(log, &dest, &["/q", "/norestart"], ".NET Framework 4.8");
+        } else {
+            log("  .NET 4.8 官方包下载失败，未安装".into());
+        }
     }
 
-    // DirectX June 2010 redist
+    // DirectX June 2010 subset (DXSETUP + Jun2010 cabs, extracted from the
+    // official redist at build time; the full redist is 100 MB of mostly
+    // superseded 2005-2009 component versions).
     let dx_missing = !Path::new(&sysroot).join(r"System32\d3dx9_43.dll").exists()
         || !Path::new(&sysroot).join(r"SysWOW64\d3dx9_43.dll").exists()
         || !Path::new(&sysroot).join(r"System32\XInput1_3.dll").exists();
     if !dx_missing {
         log("  DirectX 旧版组件 (d3dx9/XInput) 已存在，跳过".into());
-    } else if let Some(exe) = write_payload("directx_Jun2010_redist.exe", payload::DIRECTX_JUN2010_REDIST) {
-        let extract = temp_dir().join("dx2010");
-        let _ = std::fs::create_dir_all(&extract);
-        log("  正在解压 DirectX June 2010 离线包...".into());
-        let (ok, _) = run_capture(
-            &exe.to_string_lossy(),
-            &["/Q", &format!("/T:{}", extract.display())],
-        );
-        let dxsetup = extract.join("DXSETUP.exe");
-        if ok && dxsetup.exists() {
+    } else if let Some(dir) = write_tree("directx", payload::DIRECTX_TREE) {
+        let dxsetup = dir.join("DXSETUP.exe");
+        if dxsetup.exists() {
             run_installer(log, &dxsetup, &["/silent"], "DirectX June 2010");
         } else {
-            log("  DirectX 离线包解压失败，未安装".into());
+            log("  DirectX 内置子集缺少 DXSETUP.exe，未安装".into());
         }
     } else {
-        log("  DirectX 内置包缺失（构建时未下载 payload）".into());
+        log("  DirectX 内置包缺失（构建时未准备 payload）".into());
     }
 }
 
 // ---------------------------------------------------------------- step 10
+fn net35_installed() -> bool {
+    let (_, out) = ps(
+        "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v3.5' -ErrorAction SilentlyContinue).Install",
+    );
+    out.trim() == "1"
+}
+
 pub fn step10_net35(log: Log) {
-    // NOTE: no reliable official offline .cab could be embedded, so this uses
-    // DISM feature enable which may fetch from Windows Update. Stated honestly
-    // in the log and README instead of pretending to be offline.
+    // sry: 3.5 用官方的安装后台运行. The official .NET Framework 3.5 SP1
+    // full package (dotnetfx35.exe, download.microsoft.com) is extracted at
+    // build time; the x86+x64 chain is embedded (ia64 + Vista MSU dropped)
+    // and dotNetFx35setup.exe runs silently in the background (/q /norestart).
+    // On Win10/11 that old chain may refuse (3.5 is a Windows feature there),
+    // so on failure we fall back to DISM feature enable and log honestly.
+    if net35_installed() {
+        log("  .NET Framework 3.5 已启用，跳过".into());
+        return;
+    }
+    let mut official_ok = false;
+    if let Some(dir) = write_tree("dotnet35", payload::DOTNET35_TREE) {
+        // tree layout mirrors the extracted package: dotNetFramework/dotNetFx35setup.exe
+        let mut setup = dir.join(r"dotNetFramework\dotNetFx35setup.exe");
+        if !setup.exists() {
+            setup = dir.join("dotNetFx35setup.exe");
+        }
+        if setup.exists() {
+            log("  后台运行微软官方 .NET Framework 3.5 安装程序 (/q /norestart)...".into());
+            official_ok = run_installer(log, &setup, &["/q", "/norestart"], ".NET Framework 3.5 官方安装包");
+            if official_ok && !net35_installed() {
+                log("  官方安装包退出码正常但注册表未显示 3.5 已启用，按失败处理".into());
+                official_ok = false;
+            }
+        } else {
+            log("  内置 .NET 3.5 官方包缺少 dotNetFx35setup.exe".into());
+        }
+    } else {
+        log("  .NET 3.5 官方安装包未内置（构建时未准备 payload）".into());
+    }
+    if official_ok {
+        log("  .NET Framework 3.5 官方安装完成".into());
+        return;
+    }
+    log("  官方安装包未成功，fallback: DISM 启用 NetFx3 功能（可能联网从 Windows Update 下载）...".into());
     log_ps(
         log,
         r#"
-$installed = $false
-try {
-  $v = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5' -ErrorAction Stop).Install
-  if ($v -eq 1) { $installed = $true }
-} catch {}
-if ($installed) {
-  Write-Output ".NET Framework 3.5 已启用，跳过"
+$out = & dism.exe /online /Enable-Feature /FeatureName:NetFx3 /All /NoRestart 2>&1
+$out | Select-Object -Last 6 | ForEach-Object { Write-Output $_ }
+if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) {
+  Write-Output ".NET Framework 3.5 启用完成 (DISM)"
 } else {
-  Write-Output "正在启用 .NET Framework 3.5 (DISM)..."
-  Write-Output "注意: 本版未内置离线 cab 源, DISM 可能联网从 Windows Update 下载"
-  $out = & dism.exe /online /Enable-Feature /FeatureName:NetFx3 /All /NoRestart 2>&1
-  $out | Select-Object -Last 6 | ForEach-Object { Write-Output $_ }
-  if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) {
-    Write-Output ".NET Framework 3.5 启用完成"
-  } else {
-    Write-Output ".NET Framework 3.5 启用失败, DISM 退出码 $LASTEXITCODE (常见原因: 无网络或 Windows Update 被禁用)"
-  }
+  Write-Output ".NET Framework 3.5 启用失败, DISM 退出码 $LASTEXITCODE (常见原因: 无网络或 Windows Update 被禁用)"
 }
 "#,
     );
@@ -476,9 +541,9 @@ pub fn step11_winrar(log: Log) {
         log("  WinRAR 已安装，跳过".into());
         return;
     }
-    match write_payload("winrar-x64.exe", payload::WINRAR_X64) {
+    match write_payload("WinRAR_6.02_Setup.exe", payload::WINRAR_X64) {
         Some(exe) => {
-            if run_installer(log, &exe, &["/S"], "WinRAR (官方版, 静默)") {
+            if run_installer(log, &exe, &["/S"], "WinRAR 6.02 (sry 指定安装包, 静默)") {
                 // 关闭安装后弹窗/提示, 默认关联由安装程序完成
                 log_ps(
                     log,
@@ -552,10 +617,10 @@ pub fn step12_gpu_driver(log: Log, nvidia_app: bool) {
             .iter()
             .any(|m| upper.contains(m));
         let url = if is_40 {
-            log("  40 系显卡，固定安装 587.02".into());
+            log("  40 系显卡，固定安装 581.08".into());
             let kind = if notebook { "notebook" } else { "desktop" };
             Some(format!(
-                "https://us.download.nvidia.com/Windows/587.02/587.02-{kind}-win10-win11-64bit-international-dch-whql.exe"
+                "https://us.download.nvidia.com/Windows/581.08/581.08-{kind}-win10-win11-64bit-international-dch-whql.exe"
             ))
         } else {
             nvidia_latest_url(log, notebook)
@@ -567,7 +632,7 @@ pub fn step12_gpu_driver(log: Log, nvidia_app: bool) {
         let dest = temp_dir().join("nvidia-driver.exe");
         if !download(log, &url, &dest, None) {
             if is_40 {
-                log("  587.02 下载失败: NVIDIA 官方服务器上查不到这个版本的安装包 (2026-12-30 实测 404)，未自动改装其他版本".into());
+                log("  581.08 下载失败，未自动改装其他版本".into());
             }
             return;
         }
@@ -713,9 +778,9 @@ pub const STEP_NAMES: [&str; 13] = [
     "7. 电源计划切高性能",
     "8. 卸载小娜 + OneDrive（卸干净）",
     "9. 运行库修复（DirectX + VC++ + .NET，内置离线）",
-    "10. .NET Framework 3.5 启用",
-    "11. 安装 WinRAR（内置安装包，静默）",
-    "12. 显卡驱动检测安装（40系587.02/其他最新，联网）",
+    "10. .NET Framework 3.5 官方安装包后台运行",
+    "11. 安装 WinRAR 6.02（内置指定安装包，静默）",
+    "12. 显卡驱动检测安装（40系581.08/其他最新，联网）",
     "13. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
 ];
 
