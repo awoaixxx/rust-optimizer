@@ -3118,7 +3118,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     fonts.body,
                     false,
                 );
-                let rec_ph = wide("输入或浏览新路径，例如 D:\\Videos\\NVIDIA");
+                let rec_ph = wide("新路径，例如 D:\\Videos\\NVIDIA");
                 SendMessageW(edit_rec_target, 0x1501, WPARAM(1), LPARAM(rec_ph.as_ptr() as isize));
                 let btn_rec_browse = btn("浏览目录", ID_REC_BROWSE, fonts.small_bold);
                 let chk_rec_move = btn("同时迁移已有录制文件", ID_REC_MOVE, fonts.small);
