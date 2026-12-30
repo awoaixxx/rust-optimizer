@@ -415,15 +415,25 @@ pub fn step9_runtimes(log: Log) {
     for it in &items {
         let dir = if it.x64 { "System32" } else { "SysWOW64" };
         let dll_path = Path::new(&sysroot).join(dir).join(it.dll);
-        // WinSxS check for 2005/2008 (they install side-by-side, dll may not be in System32)
-        let present = dll_path.exists()
-            || (it.name.contains("2005") || it.name.contains("2008"))
-                && ps(&format!(
-                    "if (Get-ChildItem '$env:SystemRoot\\WinSxS' -Directory -Filter '*{}*' -ErrorAction SilentlyContinue | Select-Object -First 1) {{ 'yes' }}",
-                    if it.name.contains("2005") { "vc80" } else { "vc90" }
-                ))
-                .1
-                .contains("yes");
+        // WinSxS check for 2005/2008 (they install side-by-side, dll may not be in System32).
+        let winsxs_present = if it.name.contains("2005") || it.name.contains("2008") {
+            let needle = if it.name.contains("2005") { "vc80" } else { "vc90" };
+            std::fs::read_dir(Path::new(&sysroot).join("WinSxS"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .any(|e| {
+                            e.file_name()
+                                .to_string_lossy()
+                                .to_ascii_lowercase()
+                                .contains(needle)
+                        })
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let present = dll_path.exists() || winsxs_present;
         if present {
             log(format!("  {} 已存在，跳过", it.name));
             continue;
@@ -794,23 +804,137 @@ pub const STEP_NAMES: [&str; 13] = [
     "13. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
 ];
 
-pub fn run_step(index: usize, nvidia_app: bool, log: Log) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepOutcome {
+    Success,
+    Skipped,
+    Warning,
+    Failed,
+}
+
+pub struct StepMeta {
+    pub category: usize,
+    pub label: &'static str,
+    pub hint: &'static str,
+}
+
+pub const CATEGORY_TITLES: [&str; 4] = [
+    "安全与权限",
+    "系统与桌面优化",
+    "运行库与软件 · 内置离线",
+    "驱动程序 · 联网下载",
+];
+
+pub const STEP_META: [StepMeta; 13] = [
+    StepMeta { category: 0, label: "1. Defender 排除全部盘符", hint: "含移动盘/U盘" },
+    StepMeta { category: 0, label: "2. 当前账号提权 + 关闭 UAC", hint: "重启生效" },
+    StepMeta { category: 0, label: "3. 禁用安全中心启动项", hint: "SecurityHealth" },
+    StepMeta { category: 1, label: "4. 桌面图标精简", hint: "仅留三项" },
+    StepMeta { category: 1, label: "5. Win10 经典右键菜单", hint: "仅 Win11" },
+    StepMeta { category: 1, label: "6. 关闭鼠标精准", hint: "立即生效" },
+    StepMeta { category: 1, label: "7. 电源计划切高性能", hint: "自动启用" },
+    StepMeta { category: 1, label: "8. 卸载小娜 + OneDrive", hint: "留用户文件" },
+    StepMeta { category: 2, label: "9. 运行库修复 (DX / VC++ / .NET 4.8)", hint: "自动跳过已装" },
+    StepMeta { category: 2, label: "10. 启用 .NET Framework 3.5", hint: "官方包+DISM" },
+    StepMeta { category: 2, label: "11. 安装 WinRAR 6.02", hint: "静默/关弹窗" },
+    StepMeta { category: 3, label: "12. 显卡驱动检测安装", hint: "40系581.08/最新" },
+    StepMeta { category: 3, label: "13. 主板 WiFi / 蓝牙驱动", hint: "缺驱动才装" },
+];
+
+fn classify_line(line: &str) -> (bool, bool, bool, bool) {
+    let failed = line.contains("失败")
+        || line.contains("缺失")
+        || line.contains("拿不到")
+        || line.contains("未安装")
+        || line.contains("未内置")
+        || line.contains("缺少")
+        || line.contains("错误");
+    let warning = line.contains("未处理")
+        || line.contains("注意:")
+        || line.contains("可能失败")
+        || line.contains("未成功")
+        || line.contains("fallback");
+    let skipped = line.contains("跳过")
+        || line.contains("已存在")
+        || line.contains("已安装")
+        || line.contains("已启用")
+        || line.contains("本来就是")
+        || line.contains("都有驱动")
+        || line.contains("不处理");
+    let success = line.contains("已添加")
+        || line.contains("已加入")
+        || line.contains("已把")
+        || line.contains("已关闭")
+        || line.contains("已禁用")
+        || line.contains("已精简")
+        || line.contains("已写入")
+        || line.contains("已重启")
+        || line.contains("已卸载")
+        || line.contains("已清理")
+        || line.contains("安装完成")
+        || line.contains("启用完成")
+        || line.contains("当前电源计划");
+    (failed, warning, skipped, success)
+}
+
+pub fn run_step(index: usize, nvidia_app: bool, log: Log) -> StepOutcome {
+    use std::cell::Cell;
+    let saw_fail = Cell::new(false);
+    let saw_warn = Cell::new(false);
+    let saw_skip = Cell::new(false);
+    let saw_ok = Cell::new(false);
+
+    let observer = |msg: String| {
+        let (f, w, sk, ok) = classify_line(&msg);
+        if f {
+            saw_fail.set(true);
+        }
+        if w {
+            saw_warn.set(true);
+        }
+        if sk {
+            saw_skip.set(true);
+        }
+        if ok {
+            saw_ok.set(true);
+        }
+        log(msg);
+    };
+
     log(format!("▶ {}", STEP_NAMES[index]));
     match index {
-        0 => step1_defender_exclusions(log),
-        1 => step2_admin_and_uac(log),
-        2 => step3_disable_security_health_startup(log),
-        3 => step4_desktop_icons(log),
-        4 => step5_classic_context_menu(log),
-        5 => step6_mouse_precision(log),
-        6 => step7_power_plan(log),
-        7 => step8_uninstall_cortana_onedrive(log),
-        8 => step9_runtimes(log),
-        9 => step10_net35(log),
-        10 => step11_winrar(log),
-        11 => step12_gpu_driver(log, nvidia_app),
-        12 => step13_wireless_drivers(log),
+        0 => step1_defender_exclusions(&observer),
+        1 => step2_admin_and_uac(&observer),
+        2 => step3_disable_security_health_startup(&observer),
+        3 => step4_desktop_icons(&observer),
+        4 => step5_classic_context_menu(&observer),
+        5 => step6_mouse_precision(&observer),
+        6 => step7_power_plan(&observer),
+        7 => step8_uninstall_cortana_onedrive(&observer),
+        8 => step9_runtimes(&observer),
+        9 => step10_net35(&observer),
+        10 => step11_winrar(&observer),
+        11 => step12_gpu_driver(&observer, nvidia_app),
+        12 => step13_wireless_drivers(&observer),
         _ => {}
     }
-    log(format!("✔ {} 结束", STEP_NAMES[index]));
+
+    let outcome = if saw_fail.get() && !saw_ok.get() {
+        StepOutcome::Failed
+    } else if saw_fail.get() || saw_warn.get() {
+        StepOutcome::Warning
+    } else if saw_skip.get() && !saw_ok.get() {
+        StepOutcome::Skipped
+    } else {
+        StepOutcome::Success
+    };
+
+    let tail = match outcome {
+        StepOutcome::Success => format!("✔ {} 完成", STEP_NAMES[index]),
+        StepOutcome::Skipped => format!("⊘ {} 已跳过", STEP_NAMES[index]),
+        StepOutcome::Warning => format!("▲ {} 结束（含提示/部分异常）", STEP_NAMES[index]),
+        StepOutcome::Failed => format!("✘ {} 失败（请查看上方日志）", STEP_NAMES[index]),
+    };
+    log(tail);
+    outcome
 }
