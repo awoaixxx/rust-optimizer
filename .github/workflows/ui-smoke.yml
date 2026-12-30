@@ -1,0 +1,40 @@
+name: ui-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      soak_seconds:
+        description: "Seconds to keep the app running before capturing screenshots"
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build lightweight smoke exe (skips large external installers)
+        shell: pwsh
+        run: cargo build --release
+
+      - name: Run Windows UI smoke test and capture screenshots
+        shell: pwsh
+        run: |
+          $soak = if ("${{ inputs.soak_seconds }}") { [int]"${{ inputs.soak_seconds }}" } else { 8 }
+          ./scripts/ui-smoke.ps1 -ExePath "target/release/rust-optimizer.exe" -OutDir "ui-smoke-out" -SoakSeconds $soak
+
+      - name: Upload UI screenshots and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-smoke-screenshots
+          path: ui-smoke-out/
+          if-no-files-found: warn
