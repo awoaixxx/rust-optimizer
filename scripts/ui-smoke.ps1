@@ -115,8 +115,9 @@ $WM_COMMAND = 0x0111
 $ID_NAV_OPT   = 50
 $ID_NAV_TOOLS = 51
 $ID_NAV_APPS  = 52
+$ID_NAV_LOGS  = 53
 
-# 3. Capture all 3 pages
+# 3. Capture all 4 pages
 Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-0-optimize.png")
 
 [WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_TOOLS, [IntPtr]::Zero) | Out-Null
@@ -130,6 +131,12 @@ Start-Sleep -Milliseconds 600
 $proc.Refresh()
 if ($proc.HasExited) { throw "Process exited after switching to Apps page ($($proc.ExitCode))" }
 Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-2-apps.png")
+
+[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_LOGS, [IntPtr]::Zero) | Out-Null
+Start-Sleep -Milliseconds 600
+$proc.Refresh()
+if ($proc.HasExited) { throw "Process exited after switching to Logs page ($($proc.ExitCode))" }
+Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-3-logs.png")
 
 # Switch back to Optimize page cleanly
 [WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_OPT, [IntPtr]::Zero) | Out-Null
