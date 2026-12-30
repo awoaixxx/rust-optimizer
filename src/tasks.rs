@@ -1094,7 +1094,7 @@ pub const STEP_META: [StepMeta; STEP_COUNT] = [
     StepMeta { category: 1, label: "6. 关闭鼠标精准", hint: "立即生效" },
     StepMeta { category: 1, label: "7. 电源计划切高性能", hint: "自动启用" },
     StepMeta { category: 1, label: "8. 卸载小娜 + OneDrive", hint: "留用户文件" },
-    StepMeta { category: 2, label: "9. 运行库修复 (DX / VC++ / .NET 4.8)", hint: "自动跳过已装" },
+    StepMeta { category: 2, label: "9. 运行库修复 (DX/VC++/.NET 4.8)", hint: "自动跳过已装" },
     StepMeta { category: 2, label: "10. 启用 .NET Framework 3.5", hint: "官方包+DISM" },
     StepMeta { category: 2, label: "11. 安装 WinRAR 6.02", hint: "静默/关弹窗" },
     StepMeta { category: 3, label: "12. 显卡驱动检测安装", hint: "40系581.08/最新" },

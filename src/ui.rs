@@ -125,7 +125,7 @@ const TIMER_ANIM_ID: usize = 1;
 const CF_UNICODETEXT_FMT: u32 = 13;
 
 // Logical baseline (at 96 DPI) — spacious 2-column Apple layout, fits 1366x768 comfortably
-const BASE_CLIENT_W: i32 = 1160;
+const BASE_CLIENT_W: i32 = 1220;
 const BASE_CLIENT_H: i32 = 700;
 const MIN_CLIENT_W: i32 = 1000;
 const MIN_CLIENT_H: i32 = 660;
@@ -1490,7 +1490,7 @@ unsafe fn apply_refresh_detached(s: &RefreshSnapshot) {
                 if s.selected_opt == 0 {
                     ("请至少选择 1 项".to_string(), false)
                 } else {
-                    (format!("一键优化（{} 项）", s.selected_opt), true)
+                    (format!("一键优化 ({} 项)", s.selected_opt), true)
                 }
             }
             Page::Tools => ("立即运行蓝屏分析".to_string(), true),
@@ -1498,7 +1498,7 @@ unsafe fn apply_refresh_detached(s: &RefreshSnapshot) {
                 if s.selected_apps == 0 {
                     ("请先勾选软件".to_string(), false)
                 } else {
-                    (format!("批量安装（{} 款）", s.selected_apps), true)
+                    (format!("批量安装 ({} 款)", s.selected_apps), true)
                 }
             }
             Page::Logs => ("导出完整日志".to_string(), true),
@@ -1765,9 +1765,9 @@ impl AppState {
         let mut cards = [RECT::default(); 4];
         let mut sub_row_rect = RECT::default();
 
-        let toggle_w = s(34);
+        let toggle_w = s(32);
         let toggle_h = s(22);
-        let exec_w = s(46);
+        let exec_w = s(42);
         let exec_h = s(22);
 
         let place_card_rows = |cat: usize, x: i32, y: i32, w: i32, row_h: i32, has_sub: bool,
@@ -1787,8 +1787,8 @@ impl AppState {
             for idx in indices {
                 row_rects[idx] = RECT { left: x + s(2), top: ry, right: x + w - s(2), bottom: ry + row_h };
                 // SwiftUI trailing Toggle on far right; bordered Exec button left of Toggle
-                let tgl_x = x + w - s(14) - toggle_w;
-                let ex_x = tgl_x - s(8) - exec_w;
+                let tgl_x = x + w - s(12) - toggle_w;
+                let ex_x = tgl_x - s(6) - exec_w;
                 moves.push((self.checks[idx], tgl_x, ry + (row_h - toggle_h) / 2, toggle_w, toggle_h));
                 moves.push((self.exec_btns[idx], ex_x, ry + (row_h - exec_h) / 2, exec_w, exec_h));
                 ry += row_h;
@@ -1835,8 +1835,8 @@ impl AppState {
         let rec_edit_y = tool_rec_card.top + s(76);
         let browse_w = s(84);
         let rec_edit_w = (col_w - cp * 2 - browse_w - s(8)).max(s(160));
-        moves.push((self.edit_rec_target, tool_rec_card.left + cp, rec_edit_y, rec_edit_w, s(26)));
-        moves.push((self.btn_rec_browse, tool_rec_card.left + cp + rec_edit_w + s(8), rec_edit_y, browse_w, s(26)));
+        moves.push((self.edit_rec_target, tool_rec_card.left + cp + s(8), rec_edit_y + s(5), (rec_edit_w - s(16)).max(s(80)), s(18)));
+        moves.push((self.btn_rec_browse, tool_rec_card.left + cp + rec_edit_w + s(8), rec_edit_y, browse_w, s(28)));
         let rec_chk_y = rec_edit_y + s(34);
         let rec_ck_w = ((col_w - cp * 2 - s(8)) / 2).max(s(140));
         moves.push((self.chk_rec_move, tool_rec_card.left + cp, rec_chk_y, rec_ck_w, s(22)));
@@ -1845,7 +1845,7 @@ impl AppState {
         moves.push((self.btn_rec_apply, tool_rec_card.left + cp, rec_act_y, s(126), s(30)));
         moves.push((self.btn_rec_refresh, tool_rec_card.left + cp + s(136), rec_act_y, s(96), s(30)));
 
-        // NPI card (full ~928px width)
+        // NPI card (full width)
         let nh_y = tool_npi_card.top + s(44);
         moves.push((self.btn_npi_open, tool_npi_card.right - cp - s(88), nh_y, s(88), s(26)));
         moves.push((self.btn_npi_dl, tool_npi_card.right - cp - s(184), nh_y, s(88), s(26)));
@@ -1854,7 +1854,7 @@ impl AppState {
         let scan_w = s(108);
         let pick_w = s(92);
         let nedit_w = (main_w - cp * 2 - scan_w - pick_w - s(16)).max(s(220));
-        moves.push((self.edit_npi_exe, tool_npi_card.left + cp, ne_y, nedit_w, s(28)));
+        moves.push((self.edit_npi_exe, tool_npi_card.left + cp + s(8), ne_y + s(5), (nedit_w - s(16)).max(s(120)), s(18)));
         moves.push((self.btn_npi_browse, tool_npi_card.left + cp + nedit_w + s(8), ne_y, pick_w, s(28)));
         moves.push((self.btn_npi_scan, tool_npi_card.left + cp + nedit_w + pick_w + s(16), ne_y, scan_w, s(28)));
 
@@ -1866,7 +1866,7 @@ impl AppState {
 
         let nl_y = nb_y + s(58);
         let nl_h = (tool_npi_card.bottom - s(16) - nl_y).max(s(90));
-        moves.push((self.list_npi_rules, tool_npi_card.left + cp, nl_y, main_w - cp * 2, nl_h));
+        moves.push((self.list_npi_rules, tool_npi_card.left + cp + s(6), nl_y + s(5), (main_w - cp * 2 - s(12)).max(s(120)), (nl_h - s(10)).max(s(60))));
 
         // ---------------- Page 2: Apps (Spacious 2x7 App Store Grid) ----------------
         let mut ax = main_x + seg_pad;
@@ -2226,9 +2226,9 @@ impl AppState {
     unsafe fn paint_opt_cards(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
         let cat_dots = [COL_ACCENT, COL_INDIGO, COL_ORANGE, COL_GREEN];
-        let toggle_w = s(34);
-        let exec_w = s(46);
-        let pill_w = s(48);
+        let toggle_w = s(32);
+        let exec_w = s(42);
+        let pill_w = s(44);
         let pill_h = s(18);
         let row_div_br = CreateSolidBrush(COL_ROW_DIV);
 
@@ -2266,14 +2266,14 @@ impl AppState {
                     fill_round_rect(hdc, RECT { left: row.left + s(4), top: row.top + s(2), right: row.right - s(4), bottom: row.bottom - s(2) }, s(10), COL_ACCENT_SOFT, None);
                 } else if pos > 0 {
                     // SwiftUI inset Divider aligned to leading text edge
-                    FillRect(hdc, &RECT { left: rc.left + s(32), top: row.top, right: rc.right - s(14), bottom: row.top + 1 }, row_div_br);
+                    FillRect(hdc, &RECT { left: rc.left + s(29), top: row.top, right: rc.right - s(12), bottom: row.top + 1 }, row_div_br);
                 }
 
-                let tgl_x = rc.right - s(14) - toggle_w;
-                let exec_x = tgl_x - s(8) - exec_w;
-                let pill_left = exec_x - s(6) - pill_w;
-                let text_l = rc.left + s(32);
-                let text_r = pill_left - s(8);
+                let tgl_x = rc.right - s(12) - toggle_w;
+                let exec_x = tgl_x - s(6) - exec_w;
+                let pill_left = exec_x - s(5) - pill_w;
+                let text_l = rc.left + s(29);
+                let text_r = pill_left - s(6);
                 let mid_y = row.top + (row.bottom - row.top) / 2;
 
                 // Leading semantic state dot
@@ -2285,7 +2285,7 @@ impl AppState {
                     StepState::Done(StepOutcome::Skipped | StepOutcome::Warning) => COL_ORANGE,
                     StepState::Done(StepOutcome::Failed) => COL_FAIL_FG,
                 };
-                fill_dot(hdc, rc.left + s(18), mid_y, s(7), dot_col);
+                fill_dot(hdc, rc.left + s(16), mid_y, s(7), dot_col);
 
                 // Two-line SwiftUI Form row label + secondary caption
                 draw_rect_text(
@@ -2321,11 +2321,11 @@ impl AppState {
 
                 if i == 11 {
                     let sub = self.layout.sub_row_rect;
-                    FillRect(hdc, &RECT { left: rc.left + s(32), top: sub.top, right: rc.right - s(14), bottom: sub.top + 1 }, row_div_br);
+                    FillRect(hdc, &RECT { left: rc.left + s(29), top: sub.top, right: rc.right - s(12), bottom: sub.top + 1 }, row_div_br);
                     draw_rect_text(
                         hdc,
                         "↳ 包含 NVIDIA App（关闭则尝试卸载驱动包带入版本）",
-                        RECT { left: rc.left + s(32), top: sub.top, right: tgl_x - s(10), bottom: sub.bottom },
+                        RECT { left: rc.left + s(29), top: sub.top, right: tgl_x - s(8), bottom: sub.bottom },
                         self.fonts.small,
                         if self.step_checked[11] { COL_TEXT_SUB } else { COL_TEXT_MUTED },
                         (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
@@ -2449,6 +2449,16 @@ impl AppState {
             COL_TEXT_SUB,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
+        // SwiftUI rounded TextField frame behind borderless edit_rec_target
+        let rec_col_w = c2.right - c2.left;
+        let rec_edit_w = (rec_col_w - cp * 2 - s(84) - s(8)).max(s(160));
+        fill_round_rect(
+            hdc,
+            RECT { left: c2.left + cp, top: c2.top + s(76), right: c2.left + cp + rec_edit_w, bottom: c2.top + s(104) },
+            s(10),
+            COL_SURFACE,
+            Some(COL_BTN_BORDER),
+        );
 
         // Bottom full-width: NPI Overlay toggle
         let c3 = self.layout.tool_npi_card;
@@ -2485,6 +2495,17 @@ impl AppState {
             (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
 
+        // SwiftUI rounded TextField frame behind borderless edit_npi_exe
+        let npi_w = c3.right - c3.left;
+        let nedit_w = (npi_w - cp * 2 - s(108) - s(92) - s(16)).max(s(220));
+        fill_round_rect(
+            hdc,
+            RECT { left: c3.left + cp, top: c3.top + s(82), right: c3.left + cp + nedit_w, bottom: c3.top + s(110) },
+            s(10),
+            COL_SURFACE,
+            Some(COL_BTN_BORDER),
+        );
+
         draw_rect_text(
             hdc,
             "已配置程序规则（点击列表项可快速回填到上方输入框）：",
@@ -2492,6 +2513,16 @@ impl AppState {
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+        );
+        // SwiftUI rounded List frame behind borderless list_npi_rules
+        let nl_y = c3.top + s(178);
+        let nl_h = (c3.bottom - s(16) - nl_y).max(s(90));
+        fill_round_rect(
+            hdc,
+            RECT { left: c3.left + cp, top: nl_y, right: c3.right - cp, bottom: nl_y + nl_h },
+            s(12),
+            COL_SURFACE,
+            Some(COL_BORDER),
         );
     }
 
@@ -3045,7 +3076,6 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
                 let rich_ok = LoadLibraryW(w!("Msftedit.dll")).is_ok();
                 let z = WINDOW_EX_STYLE(0);
-                let edit_ex = WS_EX_CLIENTEDGE;
 
                 let btn = |txt, id, font| {
                     create_control(w!("BUTTON"), txt, WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP, z, hwnd, id, instance, font, true)
@@ -3058,7 +3088,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     btn("诊断日志", ID_NAV_LOGS, fonts.body_bold),
                 ];
 
-                let btn_cta = btn("一键优化（15 项）", ID_ONE_CLICK, fonts.cta);
+                let btn_cta = btn("一键优化 (15 项)", ID_ONE_CLICK, fonts.cta);
                 let btn_open_logs = btn("查看日志 ›", ID_OPEN_LOGS, fonts.small_bold);
 
                 // Page 0: Optimization (all 15 items default checked, Apple toggle switches)
@@ -3081,13 +3111,15 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     w!("EDIT"),
                     "",
                     WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP,
-                    edit_ex,
+                    z,
                     hwnd,
                     ID_REC_EDIT,
                     instance,
                     fonts.body,
                     false,
                 );
+                let rec_ph = wide("输入或浏览新路径，例如 D:\\Videos\\NVIDIA");
+                SendMessageW(edit_rec_target, 0x1501, WPARAM(1), LPARAM(rec_ph.as_ptr() as isize));
                 let btn_rec_browse = btn("浏览目录", ID_REC_BROWSE, fonts.small_bold);
                 let chk_rec_move = btn("同时迁移已有录制文件", ID_REC_MOVE, fonts.small);
                 let chk_rec_temp = btn("同步修改 Temp 缓存目录", ID_REC_TEMP, fonts.small);
@@ -3100,13 +3132,15 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     w!("EDIT"),
                     "",
                     WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP,
-                    edit_ex,
+                    z,
                     hwnd,
                     ID_NPI_EXE_EDIT,
                     instance,
                     fonts.body,
                     false,
                 );
+                let npi_ph = wide("输入程序名（如 cs2.exe）或点击右侧选择");
+                SendMessageW(edit_npi_exe, 0x1501, WPARAM(1), LPARAM(npi_ph.as_ptr() as isize));
                 let btn_npi_browse = btn("选择 EXE", ID_NPI_BROWSE, fonts.small_bold);
                 let btn_npi_scan = btn("扫描运行程序", ID_NPI_SCAN, fonts.small_bold);
                 let btn_npi_disable = btn("关闭覆盖层", ID_NPI_DISABLE, fonts.small_bold);
@@ -3115,7 +3149,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let list_npi_rules = create_control(
                     w!("LISTBOX"),
                     "",
-                    WINDOW_STYLE(LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32) | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
+                    WINDOW_STYLE(LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32) | WS_VSCROLL | WS_TABSTOP,
                     z,
                     hwnd,
                     ID_NPI_LIST,
