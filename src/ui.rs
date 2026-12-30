@@ -26,9 +26,9 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    AlphaBlend, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
-    CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-    GetMonitorInfoW, InvalidateRect, LineTo, MonitorFromPoint, MoveToEx, Polygon, Polyline,
+    AlphaBlend, BeginPaint, BitBlt, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
+    CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject,
+    DrawTextW, EndPaint, GetMonitorInfoW, InvalidateRect, LineTo, MonitorFromPoint, MoveToEx, Polygon, Polyline,
     ScreenToClient, SelectClipRgn, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn,
     AC_SRC_ALPHA, AC_SRC_OVER, BACKGROUND_MODE, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
@@ -459,8 +459,12 @@ impl GlassSurface {
         if self.bits.is_null() || self.backdrop.is_empty() {
             return;
         }
-        let dst = self.pixels_mut();
-        dst.copy_from_slice(&self.backdrop);
+        let n = (self.w * self.h) as usize;
+        if self.backdrop.len() == n {
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.backdrop.as_ptr(), self.bits, n);
+            }
+        }
     }
 
     #[inline]
