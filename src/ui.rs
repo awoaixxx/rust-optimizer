@@ -38,7 +38,6 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Controls::RichEdit::{
     CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMAT2W, EM_EXLIMITTEXT, EM_SETBKGNDCOLOR,
     EM_SETCHARFORMAT, SCF_SELECTION,
@@ -53,13 +52,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, FileOpenDialog, IFileOpenDialog, SetWindowSubclass, FOS_FILEMUSTEXIST,
-    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    DefSubclassProc, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
+    SetWindowSubclass, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::apps::{self, APPS, APP_COUNT};
-use crate::tasks::{self, StepOutcome, CATEGORY_TITLES, STEP_META};
+use crate::logger::{self, Level};
+use crate::tasks::{self, StepOutcome, CATEGORY_TITLES, STEP_COUNT, STEP_META};
 use crate::tools::{self, OverlayMode};
 
 // ---------------------------------------------------------------- constants
@@ -83,6 +84,8 @@ const ID_SELECT_NONE: i32 = 304;
 const ID_SELECT_SYSTEM: i32 = 305;
 const ID_LOG_COPY: i32 = 306;
 const ID_LOG_CLEAR: i32 = 307;
+const ID_LOG_EXPORT: i32 = 308;
+const ID_LOG_DIR: i32 = 309;
 
 // Page 1: Tools
 const ID_BSOD_SCAN: i32 = 400;
@@ -332,7 +335,7 @@ struct Layout {
     // Page 0
     cards: [RECT; 4],
     card_hdr_h: i32,
-    row_rects: [RECT; 13],
+    row_rects: [RECT; STEP_COUNT],
     sub_row_rect: RECT,
     // Page 1
     tool_bsod_card: RECT,
@@ -360,8 +363,8 @@ impl Default for Layout {
             toolbar_y: HEADER_H + 12,
             toolbar_h: 26,
             cards: [z; 4],
-            card_hdr_h: 24,
-            row_rects: [z; 13],
+            card_hdr_h: 23,
+            row_rects: [z; STEP_COUNT],
             sub_row_rect: z,
             tool_bsod_card: z,
             tool_rec_card: z,
@@ -389,13 +392,13 @@ struct AppState {
     nav_btns: [HWND; 3],
 
     // Page 0: Optimization
-    checks: [HWND; 13],
-    exec_btns: [HWND; 13],
+    checks: [HWND; STEP_COUNT],
+    exec_btns: [HWND; STEP_COUNT],
     nvidia_app: HWND,
     btn_all: HWND,
     btn_none: HWND,
     btn_sys: HWND,
-    states: [StepState; 13],
+    states: [StepState; STEP_COUNT],
 
     // Page 1: Tools
     bsod_status: String,
@@ -434,6 +437,8 @@ struct AppState {
     // Right persistent column
     btn_cta: HWND,
     btn_copy: HWND,
+    btn_export: HWND,
+    btn_log_dir: HWND,
     btn_clear: HWND,
     log: HWND,
 
@@ -444,7 +449,6 @@ struct AppState {
     job_label: String,
     current_step: Option<usize>,
     anim_tick: i32,
-    raw_log: String,
 }
 
 thread_local! {
@@ -464,13 +468,6 @@ fn sc(val: i32, dpi: u32) -> i32 {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn timestamp_now() -> String {
-    unsafe {
-        let st = GetLocalTime();
-        format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
-    }
 }
 
 unsafe fn set_font(hwnd: HWND, font: HFONT) {
@@ -717,6 +714,41 @@ unsafe fn pick_exe_file(hwnd: HWND, title: &str) -> Option<String> {
     result
 }
 
+unsafe fn pick_save_log_file(hwnd: HWND, default_name: &str) -> Option<String> {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let result = (|| -> Option<String> {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)
+            .ok()?;
+        let tw = wide("导出诊断日志");
+        let _ = dialog.SetTitle(PCWSTR(tw.as_ptr()));
+        let dn = wide(default_name);
+        let _ = dialog.SetFileName(PCWSTR(dn.as_ptr()));
+        let ext = wide("log");
+        let _ = dialog.SetDefaultExtension(PCWSTR(ext.as_ptr()));
+        let n1 = wide("日志文件 (*.log)");
+        let p1 = wide("*.log");
+        let n2 = wide("文本文件 (*.txt)");
+        let p2 = wide("*.txt");
+        let filters = [
+            COMDLG_FILTERSPEC { pszName: PCWSTR(n1.as_ptr()), pszSpec: PCWSTR(p1.as_ptr()) },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(n2.as_ptr()), pszSpec: PCWSTR(p2.as_ptr()) },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        dialog.Show(hwnd).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = pwstr.to_string().ok()?;
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+        Some(s)
+    })();
+    CoUninitialize();
+    result
+}
+
 unsafe fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
     if OpenClipboard(hwnd).is_err() {
         return false;
@@ -843,54 +875,6 @@ unsafe fn create_control(
 
 // ---------------------------------------------------------------- log helpers
 
-fn classify_log_color(line: &str) -> (COLORREF, bool) {
-    if line.starts_with('▶') {
-        (COL_LOG_BLUE, true)
-    } else if line.starts_with('✔') {
-        (COL_LOG_GREEN, true)
-    } else if line.starts_with('✘') {
-        (COL_LOG_RED, true)
-    } else if line.starts_with('▲') || line.starts_with('⊘') {
-        (COL_LOG_AMBER, true)
-    } else if line.contains("失败")
-        || line.contains("错误")
-        || line.contains("缺失")
-        || line.contains("拿不到")
-        || line.contains("未安装")
-        || line.contains("未内置")
-        || line.contains("缺少")
-    {
-        (COL_LOG_RED, false)
-    } else if line.contains("跳过")
-        || line.contains("已存在")
-        || line.contains("已安装")
-        || line.contains("已启用")
-        || line.contains("注意")
-        || line.contains("未处理")
-        || line.contains("fallback")
-    {
-        (COL_LOG_AMBER, false)
-    } else if line.contains("完成")
-        || line.contains("已添加")
-        || line.contains("已关闭")
-        || line.contains("已禁用")
-        || line.contains("已写入")
-        || line.contains("已卸载")
-        || line.contains("已清理")
-        || line.contains("已精简")
-        || line.contains("已重启")
-        || line.contains("已把")
-        || line.contains("已更新")
-        || line.contains("已导入")
-        || line.contains("已启动")
-        || line.contains("已就绪")
-    {
-        (COL_LOG_GREEN, false)
-    } else {
-        (COL_LOG_TEXT, false)
-    }
-}
-
 unsafe fn rich_append(hwnd: HWND, text: &str, color: COLORREF, bold: bool) {
     SendMessageW(
         hwnd,
@@ -917,13 +901,19 @@ unsafe fn rich_append(hwnd: HWND, text: &str, color: COLORREF, bold: bool) {
 
 impl AppState {
     fn append_log(&mut self, line: &str) {
-        let ts = timestamp_now();
+        let (ts, level) = logger::record_ui_line(line);
         let full = format!("[{ts}] {line}\r\n");
-        self.raw_log.push_str(&full);
+        let (col, bold) = match level {
+            Level::Step => (COL_LOG_BLUE, true),
+            Level::Ok => (COL_LOG_GREEN, line.starts_with('✔')),
+            Level::Err => (COL_LOG_RED, line.starts_with('✘')),
+            Level::Warn => (COL_LOG_AMBER, line.starts_with('▲')),
+            Level::Skip => (COL_LOG_AMBER, line.starts_with('⊘')),
+            Level::Cmd | Level::Info => (COL_LOG_TEXT, false),
+        };
         unsafe {
             if self.rich_edit {
                 rich_append(self.log, &format!("[{ts}] "), COL_LOG_TIME, false);
-                let (col, bold) = classify_log_color(line);
                 rich_append(self.log, &format!("{line}\r\n"), col, bold);
             } else {
                 let len = GetWindowTextLengthW(self.log);
@@ -932,18 +922,26 @@ impl AppState {
                 SendMessageW(self.log, EM_REPLACESEL, WPARAM(0), LPARAM(w.as_ptr() as isize));
             }
             SendMessageW(self.log, WM_VSCROLL, WPARAM(SB_BOTTOM.0 as usize), LPARAM(0));
+            // Refresh live log count / warn / error badge in the header strip
+            let hdr_rc = RECT {
+                left: self.layout.log_card.left,
+                top: self.layout.log_card.top,
+                right: self.layout.log_card.right,
+                bottom: self.layout.log_card.top + self.layout.log_hdr_h,
+            };
+            let _ = InvalidateRect(self.hwnd, Some(&hdr_rc), false);
         }
     }
 
     fn clear_log(&mut self) {
-        self.raw_log.clear();
+        logger::reset_ui_counters();
         unsafe {
             let _ = SetWindowTextW(self.log, w!(""));
             if self.rich_edit {
                 SendMessageW(self.log, EM_SETBKGNDCOLOR, WPARAM(0), LPARAM(COL_LOG_BG.0 as isize));
             }
         }
-        self.append_log("日志已清空。");
+        self.append_log("界面日志已清空（完整会话记录仍保留在磁盘日志文件中，可点「目录」查看）。");
     }
 
     fn reload_npi_rules(&mut self) {
@@ -963,7 +961,7 @@ impl AppState {
     }
 
     fn selected_opt_count(&self) -> usize {
-        unsafe { (0..13).filter(|&i| is_checked(self.checks[i])).count() }
+        unsafe { (0..STEP_COUNT).filter(|&i| is_checked(self.checks[i])).count() }
     }
 
     fn selected_app_count(&self) -> usize {
@@ -999,7 +997,7 @@ impl AppState {
             show_hwnd(self.btn_none, p0);
             show_hwnd(self.btn_sys, p0);
             show_hwnd(self.nvidia_app, p0);
-            for i in 0..13 {
+            for i in 0..STEP_COUNT {
                 show_hwnd(self.checks[i], p0);
                 show_hwnd(self.exec_btns[i], p0);
             }
@@ -1057,7 +1055,7 @@ impl AppState {
         let busy = self.running;
         unsafe {
             // Page 0
-            for i in 0..13 {
+            for i in 0..STEP_COUNT {
                 let _ = EnableWindow(self.checks[i], !busy);
                 let _ = EnableWindow(self.exec_btns[i], !busy);
             }
@@ -1133,7 +1131,7 @@ impl AppState {
             for b in self.nav_btns {
                 set_font(b, self.fonts.body_bold);
             }
-            for i in 0..13 {
+            for i in 0..STEP_COUNT {
                 set_font(self.checks[i], self.fonts.body);
                 set_font(self.exec_btns[i], self.fonts.small_bold);
             }
@@ -1171,6 +1169,8 @@ impl AppState {
 
             set_font(self.btn_cta, self.fonts.cta);
             set_font(self.btn_copy, self.fonts.small_bold);
+            set_font(self.btn_export, self.fonts.small_bold);
+            set_font(self.btn_log_dir, self.fonts.small_bold);
             set_font(self.btn_clear, self.fonts.small_bold);
             set_font(self.log, self.fonts.log);
         }
@@ -1215,24 +1215,23 @@ impl AppState {
             STEP_META.iter().filter(|m| m.category == cat).count()
         });
         let cards_top = top_y + toolbar_h + s(8);
-        let card_gap = s(8);
-        let card_hdr_h = s(24);
-        let row_h = s(27);
-        let sub_h = s(22);
-        let inner_top = s(3);
-        let inner_bot = s(4);
+        let card_gap = s(7);
+        let card_hdr_h = s(23);
+        let row_h = s(25);
+        let sub_h = s(20);
+        let inner_top = s(2);
+        let inner_bot = s(3);
         let inner_x = s(12);
 
         let mut cy = cards_top;
         let mut cards = [RECT::default(); 4];
-        let mut row_rects = [RECT::default(); 13];
+        let mut row_rects = [RECT::default(); STEP_COUNT];
         let mut sub_row_rect = RECT::default();
         let btn_w = s(50);
-        let btn_h = s(20);
+        let btn_h = s(19);
         let pill_w = s(52);
-        let hint_w = s(98);
+        let hint_w = s(106);
 
-        let mut cursor = 0usize;
         for (cat, &cnt) in counts.iter().enumerate() {
             let extra_sub = if cat == 3 { sub_h } else { 0 };
             let ch = card_hdr_h + inner_top + cnt as i32 * row_h + extra_sub + inner_bot;
@@ -1244,9 +1243,7 @@ impl AppState {
             };
             cards[cat] = rc;
             let mut ry = cy + card_hdr_h + inner_top;
-            for _ in 0..cnt {
-                let i = cursor;
-                cursor += 1;
+            for (i, _) in STEP_META.iter().enumerate().filter(|(_, m)| m.category == cat) {
                 row_rects[i] = RECT {
                     left: rc.left + s(6),
                     top: ry,
@@ -1259,7 +1256,7 @@ impl AppState {
                 let check_x = rc.left + inner_x;
                 let check_w = (check_right - check_x).max(s(190));
                 unsafe {
-                    let _ = MoveWindow(self.checks[i], check_x, ry + (row_h - s(20)) / 2, check_w, s(20), true);
+                    let _ = MoveWindow(self.checks[i], check_x, ry + (row_h - s(19)) / 2, check_w, s(19), true);
                     let _ = MoveWindow(self.exec_btns[i], btn_x, ry + (row_h - btn_h) / 2, btn_w, btn_h, true);
                 }
                 ry += row_h;
@@ -1274,9 +1271,9 @@ impl AppState {
                         let _ = MoveWindow(
                             self.nvidia_app,
                             rc.left + inner_x + s(24),
-                            ry + (sub_h - s(18)) / 2,
+                            ry + (sub_h - s(17)) / 2,
                             (content_w - inner_x * 2 - s(28)).max(s(200)),
-                            s(18),
+                            s(17),
                             true,
                         );
                     }
@@ -1469,12 +1466,16 @@ impl AppState {
         unsafe {
             let b_h = s(22);
             let b_y = log_card.top + (log_hdr_h - b_h) / 2;
-            let clear_w = s(46);
-            let copy_w = s(46);
-            let clear_x = log_card.right - s(10) - clear_w;
-            let copy_x = clear_x - s(6) - copy_w;
-            let _ = MoveWindow(self.btn_clear, clear_x, b_y, clear_w, b_h, true);
-            let _ = MoveWindow(self.btn_copy, copy_x, b_y, copy_w, b_h, true);
+            let bw = s(40);
+            let gap = s(4);
+            let clear_x = log_card.right - s(10) - bw;
+            let dir_x = clear_x - gap - bw;
+            let exp_x = dir_x - gap - bw;
+            let copy_x = exp_x - gap - bw;
+            let _ = MoveWindow(self.btn_clear, clear_x, b_y, bw, b_h, true);
+            let _ = MoveWindow(self.btn_log_dir, dir_x, b_y, bw, b_h, true);
+            let _ = MoveWindow(self.btn_export, exp_x, b_y, bw, b_h, true);
+            let _ = MoveWindow(self.btn_copy, copy_x, b_y, bw, b_h, true);
 
             let log_inset = s(1);
             let log_x = log_card.left + log_inset;
@@ -1635,7 +1636,7 @@ impl AppState {
         let (title, sub, pill, pbg, pfg, pbd) = match self.page {
             Page::Optimize => (
                 "系统优化",
-                "13 项 Windows 优化 · 内置离线运行库 · 官方驱动自动检测",
+                "15 项 Windows 优化 · 内置离线运行库 · 官方驱动自动检测",
                 "未真机测试 · 建议先备份",
                 COL_WARN_BG,
                 COL_WARN_FG,
@@ -1687,7 +1688,7 @@ impl AppState {
         let sel = self.selected_opt_count();
         draw_rect_text(
             hdc,
-            &format!("已选 {sel} / 13 项"),
+            &format!("已选 {sel} / {STEP_COUNT} 项"),
             RECT {
                 left: self.layout.content_x + s(230),
                 top: self.layout.toolbar_y,
@@ -1707,10 +1708,9 @@ impl AppState {
         });
         let btn_w = s(50);
         let pill_w = s(52);
-        let pill_h = s(18);
-        let hint_w = s(98);
+        let pill_h = s(17);
+        let hint_w = s(106);
         let inner_x = s(12);
-        let mut cursor = 0usize;
 
         for (cat, &cnt) in counts.iter().enumerate() {
             let rc = self.layout.cards[cat];
@@ -1720,9 +1720,9 @@ impl AppState {
                 hdc,
                 RECT {
                     left: rc.left + s(12),
-                    top: rc.top + s(7),
+                    top: rc.top + s(6),
                     right: rc.left + s(15),
-                    bottom: rc.top + self.layout.card_hdr_h - s(7),
+                    bottom: rc.top + self.layout.card_hdr_h - s(6),
                 },
                 s(2),
                 COL_ACCENT,
@@ -1741,7 +1741,11 @@ impl AppState {
                 COL_TEXT_SUB,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
             );
-            let cat_sel = (cursor..cursor + cnt).filter(|&i| is_checked(self.checks[i])).count();
+            let cat_sel = STEP_META
+                .iter()
+                .enumerate()
+                .filter(|(i, m)| m.category == cat && is_checked(self.checks[*i]))
+                .count();
             draw_rect_text(
                 hdc,
                 &format!("{cat_sel}/{cnt}"),
@@ -1751,9 +1755,7 @@ impl AppState {
                 (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
             );
 
-            for _ in 0..cnt {
-                let i = cursor;
-                cursor += 1;
+            for (i, _) in STEP_META.iter().enumerate().filter(|(_, m)| m.category == cat) {
                 let row = self.layout.row_rects[i];
                 if self.states[i] == StepState::Running {
                     fill_round_rect(hdc, row, s(5), COL_ACCENT_SOFT, None);
@@ -2064,13 +2066,28 @@ impl AppState {
             if self.running { COL_ACCENT } else { COL_LOG_GREEN },
             None,
         );
+        let (lines, warns, errs) = logger::stats();
+        let meta = if errs > 0 {
+            format!("执行日志 · {lines}行 / {errs}错")
+        } else if warns > 0 {
+            format!("执行日志 · {lines}行 / {warns}警")
+        } else {
+            format!("执行日志 · {lines}行")
+        };
+        let meta_col = if errs > 0 {
+            COL_FAIL_FG
+        } else if warns > 0 {
+            COL_WARN_FG
+        } else {
+            COL_TEXT
+        };
         draw_rect_text(
             hdc,
-            "执行日志",
-            RECT { left: rc.left + s(27), top: rc.top, right: rc.right - s(120), bottom: rc.top + self.layout.log_hdr_h },
-            self.fonts.body_bold,
-            COL_TEXT,
-            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
+            &meta,
+            RECT { left: rc.left + s(27), top: rc.top, right: rc.right - s(190), bottom: rc.top + self.layout.log_hdr_h },
+            self.fonts.small_bold,
+            meta_col,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
     }
 
@@ -2315,11 +2332,12 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let btn_all = btn("全选", ID_SELECT_ALL, fonts.small_bold);
                 let btn_none = btn("全不选", ID_SELECT_NONE, fonts.small_bold);
                 let btn_sys = btn("仅系统项", ID_SELECT_SYSTEM, fonts.small_bold);
-                let mut checks = [HWND::default(); 13];
-                let mut exec_btns = [HWND::default(); 13];
-                for i in 0..13 {
+                let mut checks = [HWND::default(); STEP_COUNT];
+                let mut exec_btns = [HWND::default(); STEP_COUNT];
+                for i in 0..STEP_COUNT {
                     checks[i] = chk(STEP_META[i].label, ID_CHECK_BASE + i as i32, fonts.body);
-                    set_checked(checks[i], true);
+                    // Keep original 1-13 checked by default; leave 14-15 (disk migration / ProgramFilesDir) unchecked
+                    set_checked(checks[i], i < 13);
                     exec_btns[i] = btn("执行", ID_EXEC_BASE + i as i32, fonts.small_bold);
                 }
                 let nvidia_app = chk("包含 NVIDIA App（取消勾选则尝试卸载驱动包带入版本）", ID_NVIDIA_APP, fonts.small);
@@ -2394,6 +2412,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 // Right persistent column
                 let btn_cta = btn("一键优化（执行 13 项）", ID_ONE_CLICK, fonts.cta);
                 let btn_copy = btn("复制", ID_LOG_COPY, fonts.small_bold);
+                let btn_export = btn("导出", ID_LOG_EXPORT, fonts.small_bold);
+                let btn_log_dir = btn("目录", ID_LOG_DIR, fonts.small_bold);
                 let btn_clear = btn("清空", ID_LOG_CLEAR, fonts.small_bold);
                 let log_class = if rich_ok { w!("RICHEDIT50W") } else { w!("EDIT") };
                 let log = create_control(
@@ -2430,7 +2450,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     btn_all,
                     btn_none,
                     btn_sys,
-                    states: [StepState::Idle; 13],
+                    states: [StepState::Idle; STEP_COUNT],
                     bsod_status: tools::bsod_quick_status(),
                     btn_bsod_scan,
                     btn_bsod_open,
@@ -2461,6 +2481,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     chk_app_silent,
                     btn_cta,
                     btn_copy,
+                    btn_export,
+                    btn_log_dir,
                     btn_clear,
                     log,
                     running: false,
@@ -2469,7 +2491,6 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     job_label: String::new(),
                     current_step: None,
                     anim_tick: 0,
-                    raw_log: String::new(),
                 };
 
                 state.reload_npi_rules();
@@ -2478,14 +2499,20 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 state.compute_and_apply_layout(cr.right - cr.left, cr.bottom - cr.top);
                 state.apply_page_visibility();
                 state.append_log("就绪。左侧可切换「系统优化」「实用工具」「软件安装」三个功能页。");
+                state.append_log(&format!("诊断日志自动保存至: {}", logger::current_log_path().display()));
                 state.append_log("提示：本工具以管理员权限运行；未真机测试，重要数据请先备份。");
                 state.refresh_controls();
 
-                // Background non-blocking initial probes (recording path + installed apps)
+                // Background non-blocking initial probes (system snapshot + recording path + installed apps)
                 let hwnd_val = hwnd.0 as usize;
                 std::thread::spawn(move || {
                     let h = HWND(hwnd_val as *mut _);
+                    let snap = logger::collect_system_snapshot(tasks::ps);
+                    for line in snap {
+                        logger::write_trace(Level::Info, &line);
+                    }
                     let rec = tools::get_nvidia_recording_path();
+                    logger::write_trace(Level::Info, &format!("NVIDIA 录制路径: {rec}"));
                     post_event(h, UiEvent::RecPath(rec));
                     let mut installed = [false; APP_COUNT];
                     for i in 0..APP_COUNT {
@@ -2572,7 +2599,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             SetBkMode(hdc, OPAQUE);
                             return Some(LRESULT(app.brushes.bg.0 as isize));
                         }
-                        if let Some(idx) = (0..13).find(|&i| app.checks[i] == ctrl) {
+                        if let Some(idx) = (0..STEP_COUNT).find(|&i| app.checks[i] == ctrl) {
                             if app.states[idx] == StepState::Running {
                                 SetTextColor(hdc, COL_RUN_FG);
                                 SetBkColor(hdc, COL_ACCENT_SOFT);
@@ -2733,7 +2760,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
 
                                 ID_ONE_CLICK => match app.page {
                                     Page::Optimize => {
-                                        let steps: Vec<usize> = (0..13).filter(|&i| is_checked(app.checks[i])).collect();
+                                        let steps: Vec<usize> = (0..STEP_COUNT).filter(|&i| is_checked(app.checks[i])).collect();
                                         if steps.is_empty() {
                                             app.append_log("请至少勾选一项后再点击「一键优化」。");
                                         } else {
@@ -2751,24 +2778,45 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                     }
                                 },
                                 ID_SELECT_ALL => {
-                                    for i in 0..13 { set_checked(app.checks[i], true); }
+                                    for i in 0..STEP_COUNT { set_checked(app.checks[i], true); }
                                     app.refresh_controls();
                                 }
                                 ID_SELECT_NONE => {
-                                    for i in 0..13 { set_checked(app.checks[i], false); }
+                                    for i in 0..STEP_COUNT { set_checked(app.checks[i], false); }
                                     app.refresh_controls();
                                 }
                                 ID_SELECT_SYSTEM => {
-                                    for i in 0..13 { set_checked(app.checks[i], i < 8); }
+                                    for i in 0..STEP_COUNT { set_checked(app.checks[i], i < 8); }
                                     app.refresh_controls();
                                 }
                                 ID_LOG_COPY => {
-                                    let t = app.raw_log.clone();
+                                    let t = logger::full_export_text();
                                     if copy_to_clipboard(hwnd, &t) {
-                                        app.append_log("已复制全部日志到剪贴板。");
+                                        app.append_log(&format!(
+                                            "✔ 已复制完整诊断日志到剪贴板（{} 字节，含系统信息与命令追踪）。",
+                                            t.len()
+                                        ));
                                     } else {
-                                        app.append_log("复制日志失败：无法打开剪贴板。");
+                                        app.append_log("✘ 复制日志失败：无法打开剪贴板。");
                                     }
+                                }
+                                ID_LOG_EXPORT => {
+                                    let default_name = logger::default_export_filename();
+                                    if let Some(dest) = pick_save_log_file(hwnd, &default_name) {
+                                        match logger::export_to_file(std::path::Path::new(&dest)) {
+                                            Ok(bytes) => app.append_log(&format!(
+                                                "✔ 完整诊断日志已导出: {dest} ({bytes} 字节)"
+                                            )),
+                                            Err(e) => app.append_log(&format!(
+                                                "✘ 导出日志失败: {e}"
+                                            )),
+                                        }
+                                    }
+                                }
+                                ID_LOG_DIR => {
+                                    let dir = logger::current_logs_dir();
+                                    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                                    app.append_log(&format!("已打开日志目录: {}", dir.display()));
                                 }
                                 ID_LOG_CLEAR => app.clear_log(),
 
@@ -2823,8 +2871,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                     for m in msgs.into_inner() { app.append_log(&m); }
                                 }
 
-                                x if (ID_CHECK_BASE..ID_CHECK_BASE + 13).contains(&x) => app.refresh_controls(),
-                                x if (ID_EXEC_BASE..ID_EXEC_BASE + 13).contains(&x) => {
+                                x if (ID_CHECK_BASE..ID_CHECK_BASE + STEP_COUNT as i32).contains(&x) => app.refresh_controls(),
+                                x if (ID_EXEC_BASE..ID_EXEC_BASE + STEP_COUNT as i32).contains(&x) => {
                                     act = Action::Opt(vec![(x - ID_EXEC_BASE) as usize], is_checked(app.nvidia_app));
                                 }
                                 _ => {}

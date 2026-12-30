@@ -792,6 +792,7 @@ pub fn apply_overlay_rule(exe_input: &str, mode: OverlayMode, log: Log) -> bool 
         mode.label()
     ));
 
+    let t0 = std::time::Instant::now();
     use std::os::windows::process::CommandExt;
     let status = Command::new(&npi)
         .args([
@@ -802,12 +803,17 @@ pub fn apply_overlay_rule(exe_input: &str, mode: OverlayMode, log: Log) -> bool 
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .status();
+    let secs = t0.elapsed().as_secs_f64();
+    crate::logger::write_trace(
+        crate::logger::Level::Cmd,
+        &format!("npi {} -silentImport -mergeImport {} elapsed={secs:.2}s", npi.display(), nip_path.display()),
+    );
 
     match status {
         Ok(s) if s.success() => {
             save_overlay_rule(&exe_name, mode);
             log(format!(
-                "✔ 已导入合并配置（-silentImport -mergeImport）：{exe_name} -> {}。若程序正在运行，请重启该程序生效。",
+                "✔ 已导入合并配置（-silentImport -mergeImport，耗时 {secs:.1}s）：{exe_name} -> {}。若程序正在运行，请重启该程序生效。",
                 mode.label()
             ));
             true

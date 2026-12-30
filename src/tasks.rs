@@ -15,11 +15,13 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(crate) fn run_capture(program: &str, args: &[&str]) -> (bool, String) {
     use std::os::windows::process::CommandExt;
+    let t0 = std::time::Instant::now();
     let out = Command::new(program)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .output();
+    let elapsed_ms = t0.elapsed().as_millis();
     match out {
         Ok(o) => {
             let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -30,9 +32,33 @@ pub(crate) fn run_capture(program: &str, args: &[&str]) -> (bool, String) {
                 }
                 text.push_str(&err);
             }
-            (o.status.success(), text.trim().to_string())
+            let trimmed = text.trim().to_string();
+            let arg_preview: String = args.join(" ").chars().take(180).collect();
+            let code_s = o.status.code().map(|c| c.to_string()).unwrap_or_else(|| "none".into());
+            let lvl = if o.status.success() {
+                crate::logger::Level::Cmd
+            } else {
+                crate::logger::Level::Warn
+            };
+            let tail = if !o.status.success() && !trimmed.is_empty() {
+                let snip: String = trimmed.replace('\n', " | ").chars().take(240).collect();
+                format!(" out=\"{snip}\"")
+            } else {
+                String::new()
+            };
+            crate::logger::write_trace(
+                lvl,
+                &format!("exec {program} [{arg_preview}] exit={code_s} elapsed={elapsed_ms}ms{tail}"),
+            );
+            (o.status.success(), trimmed)
         }
-        Err(e) => (false, format!("启动 {program} 失败: {e}")),
+        Err(e) => {
+            crate::logger::write_trace(
+                crate::logger::Level::Err,
+                &format!("exec {program} spawn failed ({elapsed_ms}ms): {e}"),
+            );
+            (false, format!("启动 {program} 失败: {e}"))
+        }
     }
 }
 
@@ -142,39 +168,49 @@ fn download(log: Log, url: &str, dest: &Path, referer: Option<&str>) -> bool {
         args.push(r);
     }
     args.push(url);
+    let t0 = std::time::Instant::now();
     let (ok, out) = run_capture("curl.exe", &args);
+    let secs = t0.elapsed().as_secs_f64();
     if ok {
         let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-        log(format!("  下载完成，{:.1} MB", size as f64 / 1_048_576.0));
+        let mb = size as f64 / 1_048_576.0;
+        let speed = if secs > 0.05 { mb / secs } else { mb };
+        log(format!("  下载完成：{mb:.2} MB，耗时 {secs:.1}s ({speed:.2} MB/s)"));
         size > 0
     } else {
-        log(format!("  下载失败: {}", out.lines().last().unwrap_or("")));
+        log(format!("  下载失败（耗时 {secs:.1}s）: {}", out.lines().last().unwrap_or("")));
         false
     }
 }
 
 fn run_installer(log: Log, exe: &Path, args: &[&str], what: &str) -> bool {
     use std::os::windows::process::CommandExt;
-    log(format!("  静默安装 {what} ..."));
+    log(format!("  静默安装 {what} (参数: {})...", args.join(" ")));
+    crate::logger::write_trace(
+        crate::logger::Level::Cmd,
+        &format!("installer {} args=[{}]", exe.display(), args.join(" ")),
+    );
+    let t0 = std::time::Instant::now();
     let status = Command::new(exe)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .status();
+    let secs = t0.elapsed().as_secs_f64();
     match status {
         Ok(s) => {
             let code = s.code().unwrap_or(-1);
             // 0 ok, 3010 ok-needs-reboot, 1638 another version already installed
             if code == 0 || code == 3010 || code == 1638 {
-                log(format!("  {what} 安装完成 (退出码 {code})"));
+                log(format!("  {what} 安装完成 (退出码 {code}，耗时 {secs:.1}s)"));
                 true
             } else {
-                log(format!("  {what} 安装返回退出码 {code}，可能失败"));
+                log(format!("  {what} 安装返回退出码 {code}（耗时 {secs:.1}s），可能失败"));
                 false
             }
         }
         Err(e) => {
-            log(format!("  {what} 启动失败: {e}"));
+            log(format!("  {what} 启动失败（耗时 {secs:.1}s）: {e}"));
             false
         }
     }
@@ -796,7 +832,221 @@ Get-PnpDevice -ErrorAction SilentlyContinue |
     }
 }
 
-pub const STEP_NAMES: [&str; 13] = [
+// ---------------------------------------------------------------- helper: pick target non-system drive
+/// Prefer D: if it is a ready fixed non-system drive; otherwise pick the
+/// ready fixed non-system drive with the most available free space.
+fn pick_non_system_drive() -> Option<String> {
+    let (ok, out) = ps(r#"
+$sysDrive = ($env:SystemDrive.TrimEnd('\')).ToUpper()
+$fixed = [System.IO.DriveInfo]::GetDrives() | Where-Object {
+  $_.IsReady -and $_.DriveType -eq 'Fixed' -and ($_.Name.TrimEnd('\').ToUpper() -ne $sysDrive)
+}
+$target = $fixed | Where-Object { $_.Name.TrimEnd('\').ToUpper() -eq 'D:' } | Select-Object -First 1
+if (-not $target) {
+  $target = $fixed | Sort-Object AvailableFreeSpace -Descending | Select-Object -First 1
+}
+if ($target) {
+  Write-Output $target.Name.TrimEnd('\')
+}
+"#);
+    let drive = out.trim();
+    if ok && drive.len() == 2 && drive.ends_with(':') {
+        Some(drive.to_uppercase())
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------- step 14
+pub fn step14_move_user_folders(log: Log) {
+    let Some(drive) = pick_non_system_drive() else {
+        log("  未检测到除系统盘外的其他固定磁盘（无 D 盘且无其他可用固定盘），跳过".into());
+        return;
+    };
+    let root = format!(r"{drive}\用户目录");
+    log(format!("  目标磁盘: {drive}，总目录: {root}"));
+
+    if let Err(e) = std::fs::create_dir_all(&root) {
+        log(format!("  创建总目录 {root} 失败: {e}"));
+        return;
+    }
+
+    let escaped_root = root.replace('\'', "''");
+    let script = format!(
+        r#"
+$root = '{escaped_root}'
+$sysDrive = ($env:SystemDrive.TrimEnd('\')).ToUpper()
+$usf = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+$sf  = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders'
+
+# (显示名, 子目录名, 主键名, 同步GUID键名数组)
+$items = @(
+  @('桌面', 'Desktop',   'Desktop',                                @()),
+  @('文档', 'Documents', 'Personal',                               @('{{F42EE2D3-909F-4907-8871-4C22FC0BF756}}')),
+  @('下载', 'Downloads', '{{374DE290-123F-4565-9164-39C4925E467B}}', @('{{7D83EE9B-2244-4E70-B1F5-5393042AF1E4}}')),
+  @('图片', 'Pictures',  'My Pictures',                            @('{{0DDD015D-B06C-45D5-8C4C-F59713854639}}')),
+  @('视频', 'Videos',    'My Video',                               @('{{35286A68-3C57-41A1-BBB1-0EAE73D76C95}}')),
+  @('音乐', 'Music',     'My Music',                               @('{{A0C69A99-21C8-4671-8703-7934162FCF1D}}'))
+)
+
+$movedAny = $false
+foreach ($it in $items) {{
+  $label = $it[0]
+  $leaf  = $it[1]
+  $mainKey = $it[2]
+  $extraKeys = $it[3]
+  $dest = Join-Path $root $leaf
+
+  $rawCur = (Get-ItemProperty -Path $usf -Name $mainKey -ErrorAction SilentlyContinue).$mainKey
+  if (-not $rawCur) {{
+    $rawCur = Join-Path $env:USERPROFILE $leaf
+  }}
+  $cur = [Environment]::ExpandEnvironmentVariables([string]$rawCur)
+  $curDrive = if ($cur.Length -ge 2 -and $cur[1] -eq ':') {{ $cur.Substring(0, 2).ToUpper() }} else {{ '' }}
+
+  if ($curDrive -and $curDrive -ne $sysDrive) {{
+    Write-Output "$label 已位于非系统盘 ($cur)，跳过"
+    continue
+  }}
+
+  if (-not (Test-Path $dest)) {{
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+  }}
+
+  $copyOk = $true
+  if ((Test-Path $cur) -and ($cur.TrimEnd('\') -ine $dest.TrimEnd('\'))) {{
+    # /XJ 跳过 Documents 下遗留的 My Music/My Pictures/My Videos NTFS 联接防止死循环
+    & robocopy.exe $cur $dest /E /MOV /COPY:DAT /XJ /R:2 /W:1 /NP /NDL | Out-Null
+    $rc = $LASTEXITCODE
+    if ($rc -ge 8) {{
+      Write-Output "迁移 $label 文件失败 (robocopy 退出码 $rc)，未修改注册表：$cur -> $dest"
+      $copyOk = $false
+    }} elseif ($rc -gt 0) {{
+      Write-Output "已迁移 $label 文件: $cur -> $dest"
+    }}
+  }}
+
+  if ($copyOk) {{
+    Set-ItemProperty -Path $usf -Name $mainKey -Value $dest -Type ExpandString -ErrorAction Stop
+    Set-ItemProperty -Path $sf  -Name $mainKey -Value $dest -Type String -ErrorAction SilentlyContinue
+    foreach ($ek in $extraKeys) {{
+      Set-ItemProperty -Path $usf -Name $ek -Value $dest -Type ExpandString -ErrorAction SilentlyContinue
+      Set-ItemProperty -Path $sf  -Name $ek -Value $dest -Type String -ErrorAction SilentlyContinue
+    }}
+    Write-Output "已重定向 $label -> $dest"
+    $movedAny = $true
+  }}
+}}
+
+if ($movedAny) {{
+  Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 700
+  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {{ Start-Process explorer.exe }}
+  Write-Output "资源管理器已重启，新用户文件夹路径已生效"
+}}
+"#
+    );
+    log_ps(log, &script);
+}
+
+// ---------------------------------------------------------------- step 15
+pub fn step15_default_install_dir(log: Log) {
+    let Some(drive) = pick_non_system_drive() else {
+        log("  未检测到除系统盘外的其他固定磁盘（无 D 盘且无其他可用固定盘），跳过".into());
+        return;
+    };
+    let pf64 = format!(r"{drive}\Program Files");
+    let pf86 = format!(r"{drive}\Program Files (x86)");
+    log(format!("  目标磁盘: {drive} -> {pf64} / {pf86}"));
+
+    if let Err(e) = std::fs::create_dir_all(&pf64) {
+        log(format!("  创建目录 {pf64} 失败: {e}"));
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(&pf86) {
+        log(format!("  创建目录 {pf86} 失败: {e}"));
+        return;
+    }
+
+    let escaped_drive = drive.replace('\'', "''");
+    let escaped_pf64 = pf64.replace('\'', "''");
+    let escaped_pf86 = pf86.replace('\'', "''");
+    let script = format!(
+        r#"
+$drive = '{escaped_drive}'
+$pf64  = '{escaped_pf64}'
+$pf86  = '{escaped_pf86}'
+
+# 1. 备份原有注册表值，方便随时还原
+$backupDir = Join-Path $env:APPDATA 'rust-optimizer'
+if (-not (Test-Path $backupDir)) {{ New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }}
+$backupFile = Join-Path $backupDir 'backup-programfiles.reg'
+if (-not (Test-Path $backupFile)) {{
+  try {{
+    $cur64 = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion').ProgramFilesDir
+    $cur86 = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion').'ProgramFilesDir (x86)'
+    $curW  = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion').ProgramW6432Dir
+    $esc = {{ param($s) ([string]$s) -replace '\\','\\\\' }}
+    @(
+      'Windows Registry Editor Version 5.00',
+      '',
+      '[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion]',
+      ('"ProgramFilesDir"="' + (& $esc $cur64) + '"'),
+      ('"ProgramFilesDir (x86)"="' + (& $esc $cur86) + '"'),
+      ('"ProgramW6432Dir"="' + (& $esc $curW) + '"'),
+      '',
+      '[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion]',
+      ('"ProgramFilesDir"="' + (& $esc $cur86) + '"'),
+      ('"ProgramFilesDir (x86)"="' + (& $esc $cur86) + '"'),
+      ('"ProgramW6432Dir"="' + (& $esc $curW) + '"')
+    ) | Set-Content -Path $backupFile -Encoding Unicode
+    Write-Output "已备份原有默认安装路径: $backupFile"
+  }} catch {{
+    Write-Output "备份原路径失败: $($_.Exception.Message)"
+  }}
+}}
+
+# 2. 官方 API：设置 Microsoft Store / 新 UWP 应用默认安装盘
+try {{
+  $vol = Get-AppxVolume -ErrorAction Stop | Where-Object {{
+    $_.Name.TrimEnd('\').ToUpper() -eq $drive -or ([string]$_.PackageStorePath).ToUpper().StartsWith("$drive\")
+  }} | Select-Object -First 1
+  if ($vol) {{
+    Set-AppxDefaultVolume -Volume $vol -ErrorAction Stop
+    Write-Output "已设置微软商店/新应用默认安装盘 -> $drive"
+  }} else {{
+    Write-Output "注意: 未找到匹配的 Appx 卷 ($drive)，跳过商店应用默认盘设置"
+  }}
+}} catch {{
+  Write-Output "注意: 设置商店应用默认盘失败: $($_.Exception.Message)"
+}}
+
+# 3. 修改传统安装程序读取的默认安装目录（不改动 CommonFilesDir，降低对现有系统组件的影响）
+try {{
+  $k64 = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion'
+  Set-ItemProperty -Path $k64 -Name 'ProgramFilesDir' -Value $pf64 -ErrorAction Stop
+  Set-ItemProperty -Path $k64 -Name 'ProgramFilesDir (x86)' -Value $pf86 -ErrorAction Stop
+  Set-ItemProperty -Path $k64 -Name 'ProgramW6432Dir' -Value $pf64 -ErrorAction Stop
+
+  $k32 = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion'
+  if (Test-Path $k32) {{
+    Set-ItemProperty -Path $k32 -Name 'ProgramFilesDir' -Value $pf86 -ErrorAction Stop
+    Set-ItemProperty -Path $k32 -Name 'ProgramFilesDir (x86)' -Value $pf86 -ErrorAction Stop
+    Set-ItemProperty -Path $k32 -Name 'ProgramW6432Dir' -Value $pf64 -ErrorAction Stop
+  }}
+  Write-Output "已设置默认安装目录: 64位 -> $pf64, 32位 -> $pf86"
+  Write-Output "注意: 部分安装包硬编码 C:\Program Files 不会遵循此设置；如遇系统更新/商店兼容问题可导入备份 reg 还原"
+}} catch {{
+  Write-Output "修改默认安装目录失败: $($_.Exception.Message)"
+}}
+"#
+    );
+    log_ps(log, &script);
+}
+
+pub const STEP_COUNT: usize = 15;
+
+pub const STEP_NAMES: [&str; STEP_COUNT] = [
     "1. Defender 排除项添加全部盘符（含移动硬盘/U盘）",
     "2. 当前账号提权为管理员 + 关闭 UAC",
     "3. 启动项禁用 Windows 安全中心 (SecurityHealth)",
@@ -810,6 +1060,8 @@ pub const STEP_NAMES: [&str; 13] = [
     "11. 安装 WinRAR 6.02（内置指定安装包，静默）",
     "12. 显卡驱动检测安装（40系581.08/其他最新，联网）",
     "13. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
+    "14. 用户文件夹迁移到 D 盘（无 D 盘则选其他固定盘，总目录「用户目录」）",
+    "15. 应用默认安装目录改到 D 盘（含商店新应用默认盘，保留 CommonFiles）",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -833,7 +1085,7 @@ pub const CATEGORY_TITLES: [&str; 4] = [
     "驱动程序 · 联网下载",
 ];
 
-pub const STEP_META: [StepMeta; 13] = [
+pub const STEP_META: [StepMeta; STEP_COUNT] = [
     StepMeta { category: 0, label: "1. Defender 排除全部盘符", hint: "含移动盘/U盘" },
     StepMeta { category: 0, label: "2. 当前账号提权 + 关闭 UAC", hint: "重启生效" },
     StepMeta { category: 0, label: "3. 禁用安全中心启动项", hint: "SecurityHealth" },
@@ -847,6 +1099,8 @@ pub const STEP_META: [StepMeta; 13] = [
     StepMeta { category: 2, label: "11. 安装 WinRAR 6.02", hint: "静默/关弹窗" },
     StepMeta { category: 3, label: "12. 显卡驱动检测安装", hint: "40系581.08/最新" },
     StepMeta { category: 3, label: "13. 主板 WiFi / 蓝牙驱动", hint: "缺驱动才装" },
+    StepMeta { category: 1, label: "14. 用户文件夹迁移到 D/其他盘", hint: "总目录「用户目录」" },
+    StepMeta { category: 1, label: "15. 应用默认安装目录改到非 C 盘", hint: "已备份/注意兼容" },
 ];
 
 fn classify_line(line: &str) -> (bool, bool, bool, bool) {
@@ -868,7 +1122,8 @@ fn classify_line(line: &str) -> (bool, bool, bool, bool) {
         || line.contains("已启用")
         || line.contains("本来就是")
         || line.contains("都有驱动")
-        || line.contains("不处理");
+        || line.contains("不处理")
+        || line.contains("已位于非系统盘");
     let success = line.contains("已添加")
         || line.contains("已加入")
         || line.contains("已把")
@@ -879,6 +1134,9 @@ fn classify_line(line: &str) -> (bool, bool, bool, bool) {
         || line.contains("已重启")
         || line.contains("已卸载")
         || line.contains("已清理")
+        || line.contains("已迁移")
+        || line.contains("已重定向")
+        || line.contains("已设置")
         || line.contains("安装完成")
         || line.contains("启用完成")
         || line.contains("当前电源计划");
@@ -909,6 +1167,7 @@ pub fn run_step(index: usize, nvidia_app: bool, log: Log) -> StepOutcome {
         log(msg);
     };
 
+    let t0 = std::time::Instant::now();
     log(format!("▶ {}", STEP_NAMES[index]));
     match index {
         0 => step1_defender_exclusions(&observer),
@@ -924,8 +1183,11 @@ pub fn run_step(index: usize, nvidia_app: bool, log: Log) -> StepOutcome {
         10 => step11_winrar(&observer),
         11 => step12_gpu_driver(&observer, nvidia_app),
         12 => step13_wireless_drivers(&observer),
+        13 => step14_move_user_folders(&observer),
+        14 => step15_default_install_dir(&observer),
         _ => {}
     }
+    let secs = t0.elapsed().as_secs_f64();
 
     let outcome = if saw_fail.get() && !saw_ok.get() {
         StepOutcome::Failed
@@ -938,10 +1200,10 @@ pub fn run_step(index: usize, nvidia_app: bool, log: Log) -> StepOutcome {
     };
 
     let tail = match outcome {
-        StepOutcome::Success => format!("✔ {} 完成", STEP_NAMES[index]),
-        StepOutcome::Skipped => format!("⊘ {} 已跳过", STEP_NAMES[index]),
-        StepOutcome::Warning => format!("▲ {} 结束（含提示/部分异常）", STEP_NAMES[index]),
-        StepOutcome::Failed => format!("✘ {} 失败（请查看上方日志）", STEP_NAMES[index]),
+        StepOutcome::Success => format!("✔ {} 完成（耗时 {secs:.1}s）", STEP_NAMES[index]),
+        StepOutcome::Skipped => format!("⊘ {} 已跳过（耗时 {secs:.1}s）", STEP_NAMES[index]),
+        StepOutcome::Warning => format!("▲ {} 结束（含提示/部分异常，耗时 {secs:.1}s）", STEP_NAMES[index]),
+        StepOutcome::Failed => format!("✘ {} 失败（耗时 {secs:.1}s，请查看上方日志）", STEP_NAMES[index]),
     };
     log(tail);
     outcome

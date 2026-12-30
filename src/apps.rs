@@ -263,9 +263,13 @@ pub fn download_and_install(idx: usize, silent_when_supported: bool, log: Log) -
     // 1. Try direct official URLs
     for &url in app.urls {
         let _ = std::fs::remove_file(&dest);
-        if download_url(log, url, &dest, Some(app.official_page)) && looks_like_exe(&dest) {
-            fetched = true;
-            break;
+        if download_url(log, url, &dest, Some(app.official_page)) {
+            if looks_like_exe(&dest) {
+                fetched = true;
+                break;
+            }
+            let sz = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            log(format!("  ▲ 下载结果校验未通过（大小 {sz} B 或非有效 PE 可执行文件），尝试下一地址"));
         }
     }
 
@@ -274,11 +278,14 @@ pub fn download_and_install(idx: usize, silent_when_supported: bool, log: Log) -
         if let Some((page, needle)) = app.scrape_page {
             log(format!("  正在从官方页面获取 {} 最新直链...", app.name));
             if let Some(live_url) = scrape_exe_url(log, page, needle) {
+                log(format!("  解析到官方直链: {live_url}"));
                 let _ = std::fs::remove_file(&dest);
                 if download_url(log, &live_url, &dest, Some(app.official_page))
                     && looks_like_exe(&dest)
                 {
                     fetched = true;
+                } else {
+                    log("  ▲ 解析直链下载或 PE 校验失败".into());
                 }
             }
         }
