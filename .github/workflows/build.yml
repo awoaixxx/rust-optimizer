@@ -27,7 +27,24 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release exe
-        run: cargo build --release
+        shell: pwsh
+        run: |
+          cargo build --release 2>&1 | Tee-Object build.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build.log | Select-String -Pattern '^error' -Context 0,6 | ForEach-Object {
+              $msg = ($_.Line + ' ' + ($_.Context.PostContext -join ' ')) -replace '%','%25' -replace "`r",'' 
+              Write-Host "::error::$msg"
+            }
+            exit 1
+          }
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Stage artifact
         shell: pwsh
