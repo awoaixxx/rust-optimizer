@@ -496,11 +496,21 @@ pub fn step10_net35(log: Log) {
     }
     let mut official_ok = false;
     if let Some(dir) = write_tree("dotnet35", payload::DOTNET35_TREE) {
-        // tree layout mirrors the extracted package: dotNetFramework/dotNetFx35setup.exe
-        let mut setup = dir.join(r"dotNetFramework\dotNetFx35setup.exe");
-        if !setup.exists() {
-            setup = dir.join("dotNetFx35setup.exe");
+        // extracted layout varies (wcu/.../dotNetFramework/...); find setup
+        fn find_setup(dir: &Path) -> Option<PathBuf> {
+            for e in std::fs::read_dir(dir).ok()?.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if let Some(f) = find_setup(&p) {
+                        return Some(f);
+                    }
+                } else if p.file_name().map(|n| n.eq_ignore_ascii_case("dotNetFx35setup.exe")).unwrap_or(false) {
+                    return Some(p);
+                }
+            }
+            None
         }
+        let setup = find_setup(&dir).unwrap_or_else(|| dir.join("dotNetFx35setup.exe"));
         if setup.exists() {
             log("  后台运行微软官方 .NET Framework 3.5 安装程序 (/q /norestart)...".into());
             official_ok = run_installer(log, &setup, &["/q", "/norestart"], ".NET Framework 3.5 官方安装包");
