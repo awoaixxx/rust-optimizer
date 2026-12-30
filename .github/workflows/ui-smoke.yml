@@ -23,13 +23,13 @@ jobs:
 
       - name: Build lightweight smoke exe (skips large external installers)
         shell: pwsh
-        run: cargo build --release
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
 
       - name: Run Windows UI smoke test and capture screenshots
         shell: pwsh
         run: |
           $soak = if ("${{ inputs.soak_seconds }}") { [int]"${{ inputs.soak_seconds }}" } else { 8 }
-          ./scripts/ui-smoke.ps1 -ExePath "target/release/rust-optimizer.exe" -OutDir "ui-smoke-out" -SoakSeconds $soak
+          ./scripts/ui-smoke.ps1 -ExePath "src-tauri/target/release/rust-optimizer.exe" -OutDir "ui-smoke-out" -SoakSeconds $soak
 
       - name: Upload UI screenshots and diagnostic logs
         if: always()

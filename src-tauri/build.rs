@@ -1,40 +1,27 @@
-use embed_manifest::{embed_manifest, new_manifest};
 use std::path::{Path, PathBuf};
 
-/// Payloads are zstd-compressed (level 22, max ultra) at build time and embedded
-/// via include_bytes!; at runtime they are decompressed into the temp dir.
-/// Most installers are already internally compressed, so this only shaves a
-/// few percent — the real size cuts are the DirectX / .NET 3.5 subsets
-/// prepared by scripts/download-payload.ps1 plus stripping NPI debug symbols.
-///
-/// Single-file payloads: (static name, path). VC++ installers are downloaded
-/// by CI into payload/ (not committed); WinRAR and app icons are committed.
+/// Single-file payloads relative to `src-tauri/`.
 const FILES: &[(&str, &str)] = &[
-    ("VC2005_X86", "payload/vc2005_x86.exe"),
-    ("VC2005_X64", "payload/vc2005_x64.exe"),
-    ("VC2008_X86", "payload/vc2008_x86.exe"),
-    ("VC2008_X64", "payload/vc2008_x64.exe"),
-    ("VC2010_X86", "payload/vc2010_x86.exe"),
-    ("VC2010_X64", "payload/vc2010_x64.exe"),
-    ("VC2012_X86", "payload/vc2012_x86.exe"),
-    ("VC2012_X64", "payload/vc2012_x64.exe"),
-    ("VC2013_X86", "payload/vc2013_x86.exe"),
-    ("VC2013_X64", "payload/vc2013_x64.exe"),
-    ("VC14_X86", "payload/vc14_x86.exe"),
-    ("VC14_X64", "payload/vc14_x64.exe"),
-    ("WINRAR_X64", "payloads/WinRAR_6.02_Setup.exe"),
-    ("APP_ICONS", "assets/app_icons.bin"),
+    ("VC2005_X86", "../payload/vc2005_x86.exe"),
+    ("VC2005_X64", "../payload/vc2005_x64.exe"),
+    ("VC2008_X86", "../payload/vc2008_x86.exe"),
+    ("VC2008_X64", "../payload/vc2008_x64.exe"),
+    ("VC2010_X86", "../payload/vc2010_x86.exe"),
+    ("VC2010_X64", "../payload/vc2010_x64.exe"),
+    ("VC2012_X86", "../payload/vc2012_x86.exe"),
+    ("VC2012_X64", "../payload/vc2012_x64.exe"),
+    ("VC2013_X86", "../payload/vc2013_x86.exe"),
+    ("VC2013_X64", "../payload/vc2013_x64.exe"),
+    ("VC14_X86", "../payload/vc14_x86.exe"),
+    ("VC14_X64", "../payload/vc14_x64.exe"),
+    ("WINRAR_X64", "../payloads/WinRAR_6.02_Setup.exe"),
+    ("APP_ICONS", "../assets/app_icons.bin"),
 ];
 
-/// Directory-tree payloads: (static name, dir).
-/// directx: Jun2010 subset extracted from the official redist.
-/// dotnet35: x86+x64 chain extracted from the official dotnetfx35.exe
-/// (ia64 and Vista-era MSU updates dropped).
-/// npi: nvidiaProfileInspector v3.0.2.1 runtime files (debug .pdb dropped).
 const TREES: &[(&str, &str)] = &[
-    ("DIRECTX_TREE", "payload-tree/directx"),
-    ("DOTNET35_TREE", "payload-tree/dotnet35"),
-    ("NPI_TREE", "payloads/npi"),
+    ("DIRECTX_TREE", "../payload-tree/directx"),
+    ("DOTNET35_TREE", "../payload-tree/dotnet35"),
+    ("NPI_TREE", "../payloads/npi"),
 ];
 
 fn collect_tree(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
@@ -51,7 +38,6 @@ fn collect_tree(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// Archive format: u32 count, then per file u32 path_len + path + u64 len + data.
 fn pack_tree(dir: &Path) -> Vec<u8> {
     let mut files = Vec::new();
     collect_tree(dir, dir, &mut files);
@@ -89,11 +75,37 @@ fn compress(name: &str, raw: Vec<u8>, out_dir: &Path) -> String {
 }
 
 fn main() {
-    let manifest = new_manifest("RustOptimizer").requested_execution_level(
-        embed_manifest::manifest::ExecutionLevel::RequireAdministrator,
-    );
-    embed_manifest(manifest).expect("embed manifest");
+    // Embed requireAdministrator manifest while preserving Common Controls v6
+    let manifest = r#"
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+"#;
+    let windows = tauri_build::WindowsAttributes::new()
+        .window_icon_path("icons/icon.ico")
+        .app_manifest(manifest);
+    let attrs = tauri_build::Attributes::new().windows_attributes(windows);
+    tauri_build::try_build(attrs).expect("failed to run tauri_build");
 
+    // Compress embedded payloads into OUT_DIR/payload.rs
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let mut jobs: Vec<(String, Vec<u8>)> = Vec::new();
     for (var, path) in FILES {
@@ -108,7 +120,6 @@ fn main() {
         jobs.push((var.to_string(), pack_tree(Path::new(dir))));
     }
 
-    // Compress in parallel; zstd level 19 on ~200 MB is slow single-threaded.
     let handles: Vec<_> = jobs
         .into_iter()
         .map(|(name, raw)| {

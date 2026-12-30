@@ -29,7 +29,7 @@ jobs:
       - name: Build release exe
         shell: pwsh
         run: |
-          cargo build --release 2>&1 | Tee-Object build.log
+          cargo build --release --manifest-path src-tauri/Cargo.toml 2>&1 | Tee-Object build.log
           if ($LASTEXITCODE -ne 0) {
             Get-Content build.log | Select-String -Pattern '^error' -Context 0,6 | ForEach-Object {
               $msg = ($_.Line + ' ' + ($_.Context.PostContext -join ' ')) -replace '%','%25' -replace "`r",'' 
@@ -50,7 +50,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/rust-optimizer.exe dist/rust-optimizer.exe
+          Copy-Item src-tauri/target/release/rust-optimizer.exe dist/rust-optimizer.exe
           Get-FileHash dist/rust-optimizer.exe -Algorithm SHA256
           Get-Item dist/rust-optimizer.exe | Format-List Name, Length
 

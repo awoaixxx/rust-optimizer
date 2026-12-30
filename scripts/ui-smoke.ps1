@@ -23,19 +23,19 @@ public static class WinCap {
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("user32.dll")]
-    public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
-
-    [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
-    public static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+    public static extern bool SetCursorPos(int X, int Y);
 
     [DllImport("user32.dll")]
-    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 }
 "@
 
@@ -44,9 +44,9 @@ $fullExe = (Resolve-Path $ExePath).Path
 Write-Host "Starting $fullExe ..."
 $proc = Start-Process -FilePath $fullExe -PassThru
 
-# 1. Wait for main window handle (up to 15s)
+# 1. Wait for main window handle (up to 20s for WebView2 startup)
 $hwnd = [IntPtr]::Zero
-for ($i = 0; $i -lt 30; $i++) {
+for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 500
     $proc.Refresh()
     if ($proc.HasExited) {
@@ -63,91 +63,56 @@ if ($hwnd -eq [IntPtr]::Zero) {
 }
 Write-Host "MainWindowHandle: $hwnd (PID $($proc.Id))"
 
-# 2. Soak test: ensure no crash after 2-3s background probe arrives
+# 2. Soak test (also gives WebView2 + background probe time to paint)
 for ($s = 1; $s -le $SoakSeconds; $s++) {
     Start-Sleep -Seconds 1
     $proc.Refresh()
     if ($proc.HasExited) {
-        Write-Host "::error::Process crashed during soak at ${s}s (exit code $($proc.ExitCode))"
         throw "Process crashed at ${s}s with exit code $($proc.ExitCode)"
     }
     Write-Host "  Alive at ${s}s"
 }
 
-function Save-WindowCapture {
-    param([IntPtr]$Handle, [string]$OutFile)
-
-    [WinCap]::ShowWindow($Handle, 9) | Out-Null # SW_RESTORE
+function Focus-AppWindow {
+    param([IntPtr]$Handle)
+    # HWND_TOPMOST temporarily so terminal window never covers our screenshot
+    [WinCap]::ShowWindow($Handle, 9) | Out-Null
+    [WinCap]::SetWindowPos($Handle, [IntPtr](-1), 0, 0, 0, 0, 0x0003) | Out-Null
     [WinCap]::SetForegroundWindow($Handle) | Out-Null
-    # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN (0x0181)
-    [WinCap]::RedrawWindow($Handle, [IntPtr]::Zero, [IntPtr]::Zero, 0x0181) | Out-Null
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 250
+    $rect = New-Object WinCap+RECT
+    [WinCap]::GetWindowRect($Handle, [ref]$rect) | Out-Null
+    # Click harmless empty space inside stage header area to ensure WebView2 holds keyboard focus
+    $cx = $rect.Left + 340
+    $cy = $rect.Top + 32
+    [WinCap]::SetCursorPos($cx, $cy) | Out-Null
+    [WinCap]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [WinCap]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 180
+}
 
+function Save-ScreenRegion {
+    param([IntPtr]$Handle, [string]$OutFile)
     $rect = New-Object WinCap+RECT
     [WinCap]::GetWindowRect($Handle, [ref]$rect) | Out-Null
     $w = [Math]::Max(1, $rect.Right - $rect.Left)
     $h = [Math]::Max(1, $rect.Bottom - $rect.Top)
     Write-Host "  Window rect: ${w}x${h} at ($($rect.Left), $($rect.Top))"
-
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $hdc = $g.GetHdc()
-    # PW_RENDERFULLCONTENT = 2
-    $ok = [WinCap]::PrintWindow($Handle, $hdc, 2)
-    $g.ReleaseHdc($hdc)
-    if (-not $ok) {
-        Write-Host "  PrintWindow(PW_RENDERFULLCONTENT) returned false, trying PrintWindow(0)..."
-        $hdc = $g.GetHdc()
-        $ok = [WinCap]::PrintWindow($Handle, $hdc, 0)
-        $g.ReleaseHdc($hdc)
-    }
-    if (-not $ok) {
-        Write-Host "  PrintWindow returned false, falling back to CopyFromScreen..."
-        $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
-    }
+    $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
     $g.Dispose()
     $bmp.Save($OutFile, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
     Write-Host "  Saved $OutFile"
 }
 
-$WM_COMMAND = 0x0111
-$ID_NAV_OPT         = 50
-$ID_NAV_TOOLS       = 51
-$ID_NAV_APPS        = 52
-$ID_NAV_LOGS        = 53
-$ID_SETTINGS_TOGGLE = 60
+Focus-AppWindow -Handle $hwnd
+Start-Sleep -Milliseconds 600
 
-# 3. Capture Optimize hero + Optimize settings drawer + normal Apps/Tools/Logs pages
-Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-0-optimize.png")
+# 3. Capture Optimize hero + desktop translucency + Settings drawer + Apps / Tools / Logs pages
+Save-ScreenRegion -Handle $hwnd -OutFile (Join-Path $OutDir "page-0-optimize.png")
 
-[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_SETTINGS_TOGGLE, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Milliseconds 700
-Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-0-settings.png")
-
-[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_APPS, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Milliseconds 700
-$proc.Refresh()
-if ($proc.HasExited) { throw "Process exited after switching to Apps page ($($proc.ExitCode))" }
-Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-2-apps.png")
-
-[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_TOOLS, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Milliseconds 700
-$proc.Refresh()
-if ($proc.HasExited) { throw "Process exited after switching to Tools page ($($proc.ExitCode))" }
-Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-1-tools.png")
-
-[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_LOGS, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Milliseconds 700
-$proc.Refresh()
-if ($proc.HasExited) { throw "Process exited after switching to Logs page ($($proc.ExitCode))" }
-Save-WindowCapture -Handle $hwnd -OutFile (Join-Path $OutDir "page-3-logs.png")
-
-# Switch back to Optimize page cleanly
-[WinCap]::SendMessage($hwnd, $WM_COMMAND, [IntPtr]$ID_NAV_OPT, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Milliseconds 400
-
-# Also capture full primary screen as secondary check
 try {
     $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $sbmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
@@ -160,6 +125,22 @@ try {
 } catch {
     Write-Host "  screen-full capture skipped: $($_.Exception.Message)"
 }
+
+[System.Windows.Forms.SendKeys]::SendWait("%s")
+Start-Sleep -Milliseconds 700
+Save-ScreenRegion -Handle $hwnd -OutFile (Join-Path $OutDir "page-0-settings.png")
+
+[System.Windows.Forms.SendKeys]::SendWait("%2")
+Start-Sleep -Milliseconds 700
+Save-ScreenRegion -Handle $hwnd -OutFile (Join-Path $OutDir "page-2-apps.png")
+
+[System.Windows.Forms.SendKeys]::SendWait("%3")
+Start-Sleep -Milliseconds 700
+Save-ScreenRegion -Handle $hwnd -OutFile (Join-Path $OutDir "page-1-tools.png")
+
+[System.Windows.Forms.SendKeys]::SendWait("%4")
+Start-Sleep -Milliseconds 700
+Save-ScreenRegion -Handle $hwnd -OutFile (Join-Path $OutDir "page-3-logs.png")
 
 # 4. Graceful close
 $proc.CloseMainWindow() | Out-Null
@@ -179,9 +160,7 @@ foreach ($d in $logDirs) {
         Get-ChildItem -Path $d -Filter "*.log" | ForEach-Object {
             Copy-Item $_.FullName -Destination $OutDir -Force
             Write-Host "Collected log: $($_.Name)"
-            Write-Host "--- $($_.Name) ---"
             Get-Content $_.FullName -Raw
-            Write-Host "--- end $($_.Name) ---"
         }
     }
 }

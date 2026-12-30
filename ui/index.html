@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Windows 一键优化</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧 macOS 悬浮液态玻璃侧边栏 -->
+    <aside class="sidebar">
+      <div class="brand" data-tauri-drag-region>
+        <div class="brand-badge" data-tauri-drag-region>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M13.2 2.5 5.4 13.1h5.1l-1.3 8.4 7.9-10.7h-5.1z"/>
+          </svg>
+        </div>
+        <div class="brand-text" data-tauri-drag-region>
+          <div class="brand-name" data-tauri-drag-region>一键优化</div>
+          <div class="brand-ver" id="app-version" data-tauri-drag-region>v0.1.5</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="主导航">
+        <div class="nav-indicator" id="nav-indicator"></div>
+        <button class="nav-item active" data-page="optimize" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 2 4 14h7l-1 8 9-12h-7z"/>
+          </svg>
+          <span>优化</span>
+        </button>
+        <button class="nav-item" data-page="apps" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16"/>
+          </svg>
+          <span>安装</span>
+        </button>
+        <button class="nav-item" data-page="tools" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7h16M4 12h16M4 17h10"/>
+          </svg>
+          <span>工具</span>
+        </button>
+        <button class="nav-item" data-page="logs" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m4 17 6-5-6-5M12 19h8"/>
+          </svg>
+          <span>日志</span>
+          <span class="nav-badge" id="logs-badge" hidden></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-status">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="status-text" id="status-text">就绪 · 管理员</span>
+      </div>
+    </aside>
+
+    <!-- 右侧主内容舞台 -->
+    <main class="stage">
+      <header class="stage-header" data-tauri-drag-region>
+        <h1 class="stage-title" id="page-title" data-tauri-drag-region>优化</h1>
+        <div class="win-controls">
+          <button class="icon-btn gear-btn" id="btn-settings" type="button" title="设置 (Alt+S)" aria-label="设置">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3.2"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+          <button class="icon-btn" id="btn-min" type="button" title="最小化" aria-label="最小化">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+              <path d="M5 12h14"/>
+            </svg>
+          </button>
+          <button class="icon-btn close-btn" id="btn-close" type="button" title="关闭" aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+              <path d="M6 6l12 12M18 6 6 18"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="pages">
+        <!-- 页面 1：优化（仅保留单个开始按钮 + 右上角设置抽屉） -->
+        <section class="page active" id="page-optimize">
+          <div class="hero-stage">
+            <button class="hero-btn glass-btn" id="btn-start" type="button">
+              <span id="hero-label">开始</span>
+            </button>
+            <div class="hero-progress" id="hero-progress" hidden>
+              <div class="hero-progress-bar" id="hero-progress-bar"></div>
+            </div>
+            <div class="hero-caption" id="hero-caption">已开启 15 / 15 项</div>
+          </div>
+          <div class="hero-log" id="hero-log">就绪。点击「开始」执行优化；右上角设置可调整启用项。</div>
+        </section>
+
+        <!-- 页面 2：安装（正常功能页） -->
+        <section class="page" id="page-apps">
+          <div class="glass-card apps-card">
+            <div class="toolbar">
+              <div class="toolbar-left">
+                <button class="chip glass-btn" id="btn-apps-all" type="button">全选</button>
+                <button class="chip glass-btn" id="btn-apps-none" type="button">清空</button>
+                <label class="inline-toggle">
+                  <input type="checkbox" id="chk-apps-silent" />
+                  <span class="switch"></span>
+                  <span>静默</span>
+                </label>
+              </div>
+              <div class="toolbar-right">
+                <span class="meta-text" id="apps-installed-meta">0 已安装</span>
+                <button class="primary-btn glass-btn" id="btn-apps-batch" type="button">安装 (14)</button>
+              </div>
+            </div>
+            <div class="divider"></div>
+            <div class="scroll-list" id="apps-list"></div>
+          </div>
+        </section>
+
+        <!-- 页面 3：工具（正常功能页） -->
+        <section class="page" id="page-tools">
+          <div class="tools-stack">
+            <div class="glass-card tool-card tool-row-card">
+              <div class="tool-info">
+                <div class="card-title">蓝屏分析 · Minidump / Event 1001</div>
+                <div class="card-sub" id="bsod-status">正在检测转储文件…</div>
+              </div>
+              <div class="tool-actions">
+                <button class="glass-btn sm-btn strong" id="btn-bsod-scan" type="button">蓝屏分析</button>
+                <button class="glass-btn sm-btn" id="btn-bsod-open" type="button">打开转储</button>
+              </div>
+            </div>
+
+            <div class="glass-card tool-card">
+              <div class="card-head">
+                <span class="card-title">NVIDIA App 录制路径迁移</span>
+                <span class="card-sub right-meta" id="rec-current">检测中…</span>
+              </div>
+              <div class="input-row">
+                <input class="glass-input" id="input-rec-path" type="text" placeholder="D:\Videos\NVIDIA" />
+                <button class="glass-btn sm-btn" id="btn-rec-browse" type="button">浏览</button>
+              </div>
+              <div class="card-foot">
+                <div class="foot-toggles">
+                  <label class="inline-toggle">
+                    <input type="checkbox" id="chk-rec-move" checked />
+                    <span class="switch"></span>
+                    <span>迁移文件</span>
+                  </label>
+                  <label class="inline-toggle">
+                    <input type="checkbox" id="chk-rec-temp" checked />
+                    <span class="switch"></span>
+                    <span>同步临时目录</span>
+                  </label>
+                </div>
+                <div class="tool-actions">
+                  <button class="glass-btn sm-btn" id="btn-rec-refresh" type="button">刷新</button>
+                  <button class="glass-btn sm-btn strong" id="btn-rec-apply" type="button">应用</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-card tool-card npi-card">
+              <div class="card-head">
+                <span class="card-title">NVIDIA 覆盖层开关 (NPI)</span>
+                <div class="tool-actions">
+                  <button class="glass-btn sm-btn" id="btn-npi-dl" type="button">释放工具</button>
+                  <button class="glass-btn sm-btn" id="btn-npi-open" type="button">打开 NPI</button>
+                </div>
+              </div>
+              <div class="input-row">
+                <input class="glass-input" id="input-npi-exe" type="text" placeholder="cs2.exe" />
+                <button class="glass-btn sm-btn" id="btn-npi-browse" type="button">选择</button>
+                <button class="glass-btn sm-btn" id="btn-npi-scan" type="button">扫描</button>
+              </div>
+              <div class="seg-row">
+                <button class="glass-btn sm-btn tint-red" id="btn-npi-disable" type="button">禁用</button>
+                <button class="glass-btn sm-btn tint-blue" id="btn-npi-allow" type="button">允许</button>
+                <button class="glass-btn sm-btn" id="btn-npi-default" type="button">默认</button>
+              </div>
+              <div class="rules-box" id="npi-rules"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 页面 4：日志（正常功能页） -->
+        <section class="page" id="page-logs">
+          <div class="glass-card logs-card">
+            <div class="log-view" id="log-view"></div>
+          </div>
+          <div class="logs-bar">
+            <span class="meta-text" id="logs-stats">0 行 · 0 警 · 0 错</span>
+            <div class="tool-actions">
+              <button class="glass-btn sm-btn" id="btn-log-copy" type="button">复制</button>
+              <button class="glass-btn sm-btn strong" id="btn-log-export" type="button">导出</button>
+              <button class="glass-btn sm-btn" id="btn-log-dir" type="button">目录</button>
+              <button class="glass-btn sm-btn tint-red" id="btn-log-clear" type="button">清空</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 优化项滑出液态玻璃设置抽屉 -->
+    <div class="drawer-veil" id="drawer-veil"></div>
+    <aside class="drawer" id="settings-drawer" aria-hidden="true">
+      <div class="drawer-head">
+        <div>
+          <div class="card-title">优化项设置</div>
+          <div class="card-sub" id="opt-count-meta">15 / 15 已开启</div>
+        </div>
+        <button class="icon-btn sm-icon" id="btn-drawer-close" type="button" aria-label="关闭设置">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="divider"></div>
+      <div class="drawer-chips">
+        <button class="chip glass-btn" id="btn-opt-all" type="button">全选</button>
+        <button class="chip glass-btn" id="btn-opt-none" type="button">清空</button>
+        <button class="chip glass-btn" id="btn-opt-sys" type="button">系统</button>
+      </div>
+      <div class="scroll-list drawer-list" id="opt-list"></div>
+    </aside>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

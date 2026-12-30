@@ -3,3 +3,5 @@
 /payload-tree/
 /payload-tmp/
 /dist
+/src-tauri/target
+/src-tauri/gen
