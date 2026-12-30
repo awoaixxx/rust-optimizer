@@ -160,7 +160,6 @@ const COL_TEXT_MUTED: COLORREF = rgb(0x8C, 0x93, 0xA0);   // Quiet caption / met
 const COL_INK: COLORREF = rgb(0x18, 0x18, 0x1B);
 const COL_INK_HOVER: COLORREF = rgb(0x27, 0x27, 0x2A);
 const COL_INK_PRESS: COLORREF = rgb(0x09, 0x09, 0x0B);
-const COL_INK_DISABLED: COLORREF = rgb(0xD4, 0xD7, 0xDD);
 const COL_INK_SHIMMER: COLORREF = rgb(0x71, 0x71, 0x7A);
 
 // Subtle accent reserved for active runtime progress
@@ -948,7 +947,7 @@ unsafe fn draw_toggle_switch(
     let tr = RECT { left: tx, top: ty, right: tx + tw, bottom: ty + th };
 
     let track_col = if disabled {
-        if on { COL_INK_DISABLED } else { COL_TRACK }
+        if on { COL_INPUT_BORDER } else { COL_TRACK }
     } else if on {
         if hovered { COL_INK_HOVER } else { COL_INK }
     } else if hovered {
@@ -987,7 +986,7 @@ unsafe fn draw_circle_check(
 
     if checked {
         let fill = if disabled {
-            COL_INK_DISABLED
+            COL_INPUT_BORDER
         } else if hovered {
             COL_INK_HOVER
         } else {
@@ -1823,7 +1822,7 @@ impl AppState {
         let rec_edit_y = tool_rec_card.top + s(74);
         let browse_w = s(82);
         let rec_edit_w = (col_w - cp * 2 - browse_w - s(8)).max(s(140));
-        moves.push((self.edit_rec_target, tool_rec_card.left + cp + s(10), rec_edit_y + s(6), (rec_edit_w - s(20)).max(s(80)), s(18)));
+        moves.push((self.edit_rec_target, tool_rec_card.left + cp + s(10), rec_edit_y + s(7), (rec_edit_w - s(20)).max(s(80)), s(18)));
         moves.push((self.btn_rec_browse, tool_rec_card.left + cp + rec_edit_w + s(8), rec_edit_y, browse_w, s(30)));
         let rec_chk_y = rec_edit_y + s(40);
         let rec_ck_w = ((col_w - cp * 2 - s(8)) / 2).max(s(130));
@@ -1842,7 +1841,7 @@ impl AppState {
         let scan_w = s(104);
         let pick_w = s(86);
         let nedit_w = (main_w - cp * 2 - scan_w - pick_w - s(16)).max(s(200));
-        moves.push((self.edit_npi_exe, tool_npi_card.left + cp + s(10), ne_y + s(6), (nedit_w - s(20)).max(s(120)), s(18)));
+        moves.push((self.edit_npi_exe, tool_npi_card.left + cp + s(10), ne_y + s(7), (nedit_w - s(20)).max(s(120)), s(18)));
         moves.push((self.btn_npi_browse, tool_npi_card.left + cp + nedit_w + s(8), ne_y, pick_w, s(30)));
         moves.push((self.btn_npi_scan, tool_npi_card.left + cp + nedit_w + pick_w + s(16), ne_y, scan_w, s(30)));
 
@@ -2490,7 +2489,7 @@ impl AppState {
         draw_rect_text(
             hdc,
             "已配置程序规则（点击列表项回填到输入框）",
-            RECT { left: c3.left + cp, top: c3.top + s(176), right: c3.right - cp, bottom: c3.top + s(194) },
+            RECT { left: c3.left + cp, top: c3.top + s(172), right: c3.right - cp, bottom: c3.top + s(190) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2873,7 +2872,7 @@ impl AppState {
             let f = if id == ID_ONE_CLICK { self.fonts.cta } else { self.fonts.small_bold };
             let r = if id == ID_ONE_CLICK { s(16) } else { s(14) };
             if disabled {
-                (COL_INK_DISABLED, COL_SURFACE, f, r)
+                (COL_BTN_SOFT_HOVER, COL_TEXT_MUTED, f, r)
             } else if pressed {
                 (COL_INK_PRESS, COL_SURFACE, f, r)
             } else if hovered {
