@@ -8,6 +8,7 @@
 #  - WinRAR: sry's supplied 6.02 installer, committed in payloads/
 # Sources verified 2026-12-30 (all HTTP 200). Downloaded binaries NOT committed.
 $ErrorActionPreference = 'Stop'
+trap { Write-Host "::error::download-payload failed: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"; exit 1 }
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force payload | Out-Null
 New-Item -ItemType Directory -Force payload-tree\directx | Out-Null
