@@ -1,14 +1,14 @@
-//! Modern 4-page Apple macOS HIG-inspired native Win32 UI for rust-optimizer.
+//! Minimalist 4-page native Win32 UI for rust-optimizer.
 //!
-//! Architecture (2-column spacious layout, 1160x700 @ 96 DPI):
-//!   Sidebar (192px) — custom app squircle + vector-icon nav pills + live status card
-//!   Content (~928px) — Hero header (with context primary CTA) + page body + bottom live activity strip
+//! Design language: clean alabaster canvas, pure white hairline-bordered grouped
+//! surfaces, calm graphite ink accent, generous whitespace and row rhythm, and
+//! zero decorative clutter (no rainbow dots, heavy button bevels, or fake chrome).
 //!
 //! Pages:
-//!   0. 系统优化 — Balanced 2-column Inset-Grouped cards with Apple pill toggle switches (15 steps)
-//!   1. 实用工具 — Top 2-column cards (BSOD analyzer + NVIDIA recording path) + full-width NPI card
-//!   2. 软件安装 — Spacious 2x7 App Store cards with 42px icons, circle checks, direct install buttons
-//!   3. 诊断日志 — Full-size macOS Terminal / Xcode dark console with copy/export/folder/clear toolbar
+//!   0. 系统优化 — Balanced 2-column grouped lists with quiet pill toggles (15 steps)
+//!   1. 实用工具 — Clean 2-col top cards + full-width NPI overlay manager
+//!   2. 软件安装 — Serene 2-column grouped app list (14 apps, crisp icons & spacing)
+//!   3. 诊断日志 — Unified light minimalist monospace console card
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -124,107 +124,94 @@ const WM_APP_UPDATE: u32 = WM_APP + 1;
 const TIMER_ANIM_ID: usize = 1;
 const CF_UNICODETEXT_FMT: u32 = 13;
 
-// Logical baseline (at 96 DPI) — spacious 2-column Apple layout, fits 1366x768 comfortably
-const BASE_CLIENT_W: i32 = 1220;
+// Logical baseline (at 96 DPI) — balanced at both 1024x768 and 1366x768+
+const BASE_CLIENT_W: i32 = 1180;
 const BASE_CLIENT_H: i32 = 700;
-const MIN_CLIENT_W: i32 = 1000;
-const MIN_CLIENT_H: i32 = 660;
-const SIDEBAR_W: i32 = 192;
-const HEADER_H: i32 = 68;
-const ACTIVITY_H: i32 = 40;
+const MIN_CLIENT_W: i32 = 980;
+const MIN_CLIENT_H: i32 = 640;
+const SIDEBAR_W: i32 = 176;
+const HEADER_H: i32 = 64;
+const ACTIVITY_H: i32 = 34;
 
-// ---------------------------------------------------------------- palette (Apple macOS HIG)
+// ---------------------------------------------------------------- palette (Minimalist Neutral)
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
-const COL_BG: COLORREF = rgb(0xF5, 0xF5, 0xF7);
-const COL_SIDEBAR: COLORREF = rgb(0xED, 0xED, 0xF0);
-const COL_SIDEBAR_DIV: COLORREF = rgb(0xDD, 0xDD, 0xE2);
-const COL_SIDEBAR_HOVER: COLORREF = rgb(0xE1, 0xE1, 0xE7);
-const COL_SURFACE: COLORREF = rgb(0xFF, 0xFF, 0xFF);
-const COL_SURFACE_HDR: COLORREF = rgb(0xFB, 0xFB, 0xFD);
-const COL_SURFACE_SOFT: COLORREF = rgb(0xF7, 0xF7, 0xFA);
-const COL_BORDER: COLORREF = rgb(0xE5, 0xE5, 0xEA);
-const COL_DIVIDER: COLORREF = rgb(0xEC, 0xEC, 0xF0);
-const COL_ROW_DIV: COLORREF = rgb(0xF1, 0xF1, 0xF5);
-const COL_TEXT: COLORREF = rgb(0x1D, 0x1D, 0x1F);
-const COL_TEXT_SUB: COLORREF = rgb(0x6E, 0x6E, 0x73);
-const COL_TEXT_MUTED: COLORREF = rgb(0x8E, 0x8E, 0x93);
+// Surfaces & hairlines
+const COL_BG: COLORREF = rgb(0xF8, 0xF9, 0xFA);           // Airy alabaster canvas
+const COL_SIDEBAR: COLORREF = rgb(0xFF, 0xFF, 0xFF);      // Pure white sidebar
+const COL_SIDEBAR_DIV: COLORREF = rgb(0xEA, 0xEC, 0xEF);  // Whisper-light seam
+const COL_SIDEBAR_HOVER: COLORREF = rgb(0xF4, 0xF5, 0xF7);
+const COL_SIDEBAR_ACTIVE: COLORREF = rgb(0xF0, 0xF2, 0xF5);
+const COL_SURFACE: COLORREF = rgb(0xFF, 0xFF, 0xFF);      // Pure white card surface
+const COL_ROW_SELECTED: COLORREF = rgb(0xF6, 0xF7, 0xF9); // Subtle checked app row tint
+const COL_BORDER: COLORREF = rgb(0xE6, 0xE8, 0xEC);       // Crisp 1px card hairline
+const COL_DIVIDER: COLORREF = rgb(0xEE, 0xF0, 0xF3);      // Section / footer hairline
+const COL_ROW_DIV: COLORREF = rgb(0xF1, 0xF3, 0xF5);      // Inset row divider
 
-// Apple System Blue & accents
-const COL_ACCENT: COLORREF = rgb(0x00, 0x7A, 0xFF);
-const COL_ACCENT_HOVER: COLORREF = rgb(0x00, 0x66, 0xD6);
-const COL_ACCENT_PRESS: COLORREF = rgb(0x00, 0x51, 0xB3);
-const COL_ACCENT_SOFT: COLORREF = rgb(0xEB, 0xF4, 0xFF);
-const COL_ACCENT_SOFT_HOVER: COLORREF = rgb(0xDA, 0xEC, 0xFF);
-const COL_ACCENT_DISABLED: COLORREF = rgb(0xA6, 0xCE, 0xFF);
-const COL_ACCENT_SHIMMER: COLORREF = rgb(0x64, 0xB5, 0xFF);
-const COL_ACCENT_SHEEN: COLORREF = rgb(0x33, 0x99, 0xFF);
+// Typography ink
+const COL_TEXT: COLORREF = rgb(0x11, 0x18, 0x27);         // Deep slate-charcoal
+const COL_TEXT_SUB: COLORREF = rgb(0x5B, 0x62, 0x70);     // Calm neutral secondary
+const COL_TEXT_MUTED: COLORREF = rgb(0x8C, 0x93, 0xA0);   // Quiet caption / meta
 
-const COL_INDIGO: COLORREF = rgb(0x58, 0x56, 0xD6);
-const COL_ORANGE: COLORREF = rgb(0xFF, 0x95, 0x00);
-const COL_GREEN: COLORREF = rgb(0x34, 0xC7, 0x59);
-const COL_NVIDIA_GREEN: COLORREF = rgb(0x5E, 0xB8, 0x00);
+// Primary graphite-ink accent (calm, timeless monochrome)
+const COL_INK: COLORREF = rgb(0x18, 0x18, 0x1B);
+const COL_INK_HOVER: COLORREF = rgb(0x27, 0x27, 0x2A);
+const COL_INK_PRESS: COLORREF = rgb(0x09, 0x09, 0x0B);
+const COL_INK_DISABLED: COLORREF = rgb(0xD4, 0xD7, 0xDD);
+const COL_INK_SHIMMER: COLORREF = rgb(0x71, 0x71, 0x7A);
 
-// Toggle switches
-const COL_TOGGLE_OFF: COLORREF = rgb(0xD2, 0xD2, 0xD7);
-const COL_TOGGLE_OFF_HOVER: COLORREF = rgb(0xC2, 0xC2, 0xC8);
+// Subtle accent reserved for active runtime progress
+const COL_ACCENT: COLORREF = rgb(0x25, 0x63, 0xEB);
+const COL_ACCENT_SOFT: COLORREF = rgb(0xEF, 0xF6, 0xFF);
+const COL_ACCENT_SOFT_HOVER: COLORREF = rgb(0xDB, 0xEA, 0xFE);
 
-// Standard macOS push buttons
-const COL_BTN_BG: COLORREF = rgb(0xFF, 0xFF, 0xFF);
-const COL_BTN_HOVER: COLORREF = rgb(0xF2, 0xF2, 0xF7);
-const COL_BTN_PRESS: COLORREF = rgb(0xE5, 0xE5, 0xEA);
-const COL_BTN_BORDER: COLORREF = rgb(0xD1, 0xD1, 0xD6);
-const COL_BTN_BORDER_HOVER: COLORREF = rgb(0xB8, 0xB8, 0xBF);
-const COL_BTN_BOTTOM_EDGE: COLORREF = rgb(0xC6, 0xC6, 0xCC);
-const COL_BTN_DISABLED_TEXT: COLORREF = rgb(0xAE, 0xAE, 0xB2);
-const COL_SEG_TRACK: COLORREF = rgb(0xE6, 0xE6, 0xEC);
-const COL_SEG_DIV: COLORREF = rgb(0xCF, 0xCF, 0xD7);
+// Restrained semantic colors (only shown for real status/outcome)
+const COL_GREEN: COLORREF = rgb(0x16, 0xA3, 0x4A);
+const COL_ORANGE: COLORREF = rgb(0xD9, 0x77, 0x06);
 
-// Destructive (Apple System Red)
-const COL_DANGER_BG: COLORREF = rgb(0xFD, 0xEC, 0xEC);
-const COL_DANGER_HOVER: COLORREF = rgb(0xFA, 0xD6, 0xD6);
-const COL_DANGER_FG: COLORREF = rgb(0xD7, 0x00, 0x15);
-const COL_DANGER_BORDER: COLORREF = rgb(0xF5, 0xBF, 0xC4);
+// Toggle switches (minimalist charcoal ON, light neutral OFF)
+const COL_TOGGLE_OFF: COLORREF = rgb(0xDF, 0xE2, 0xE7);
+const COL_TOGGLE_OFF_HOVER: COLORREF = rgb(0xCE, 0xD3, 0xDC);
 
-const COL_TRACK: COLORREF = rgb(0xE5, 0xE5, 0xEA);
-const COL_GUIDE: COLORREF = rgb(0xD1, 0xD1, 0xD6);
+// Flat borderless & soft-surface buttons
+const COL_BTN_SOFT: COLORREF = rgb(0xF3, 0xF4, 0xF6);
+const COL_BTN_SOFT_HOVER: COLORREF = rgb(0xE8, 0xEA, 0xEE);
+const COL_BTN_SOFT_PRESS: COLORREF = rgb(0xDD, 0xE1, 0xE7);
+const COL_BTN_DISABLED_TEXT: COLORREF = rgb(0xB0, 0xB6, 0xC1);
+const COL_INPUT_BORDER: COLORREF = rgb(0xDC, 0xE0, 0xE6);
+const COL_SEG_TRACK: COLORREF = rgb(0xEF, 0xF1, 0xF4);
 
-// Semantic pills
-const COL_IDLE_BG: COLORREF = rgb(0xF2, 0xF2, 0xF7);
-const COL_IDLE_FG: COLORREF = rgb(0x63, 0x63, 0x66);
-const COL_QUEUE_BG: COLORREF = rgb(0xEE, 0xF2, 0xF8);
-const COL_QUEUE_FG: COLORREF = rgb(0x48, 0x48, 0x4A);
-const COL_RUN_BG: COLORREF = rgb(0xE8, 0xF2, 0xFF);
-const COL_RUN_FG: COLORREF = rgb(0x00, 0x66, 0xD6);
-const COL_OK_BG: COLORREF = rgb(0xE8, 0xF8, 0xEE);
-const COL_OK_FG: COLORREF = rgb(0x1B, 0x87, 0x3F);
-const COL_WARN_BG: COLORREF = rgb(0xFF, 0xF4, 0xE5);
-const COL_WARN_FG: COLORREF = rgb(0xB2, 0x50, 0x00);
-const COL_FAIL_BG: COLORREF = rgb(0xFD, 0xEC, 0xEC);
-const COL_FAIL_FG: COLORREF = rgb(0xD7, 0x00, 0x15);
+// Destructive (soft rose, borderless)
+const COL_DANGER_BG: COLORREF = rgb(0xFE, 0xF2, 0xF2);
+const COL_DANGER_HOVER: COLORREF = rgb(0xFD, 0xE2, 0xE2);
+const COL_DANGER_FG: COLORREF = rgb(0xB9, 0x1C, 0x1C);
 
-// macOS Dark Terminal / Xcode console
-const COL_LOG_BG: COLORREF = rgb(0x1C, 0x1C, 0x1E);
-const COL_LOG_HDR: COLORREF = rgb(0x2C, 0x2C, 0x2E);
-const COL_LOG_BORDER: COLORREF = rgb(0x3A, 0x3A, 0x3C);
-const COL_LOG_BTN_BG: COLORREF = rgb(0x3A, 0x3A, 0x3C);
-const COL_LOG_BTN_HOVER: COLORREF = rgb(0x48, 0x48, 0x4A);
-const COL_LOG_BTN_PRESS: COLORREF = rgb(0x54, 0x54, 0x58);
-const COL_LOG_BTN_BORDER: COLORREF = rgb(0x50, 0x50, 0x55);
-const COL_LOG_TEXT: COLORREF = rgb(0xE5, 0xE5, 0xEA);
-const COL_LOG_TIME: COLORREF = rgb(0x8E, 0x8E, 0x93);
-const COL_LOG_BLUE: COLORREF = rgb(0x64, 0xD2, 0xFF);
-const COL_LOG_GREEN: COLORREF = rgb(0x30, 0xD1, 0x58);
-const COL_LOG_AMBER: COLORREF = rgb(0xFF, 0xD6, 0x0A);
-const COL_LOG_RED: COLORREF = rgb(0xFF, 0x45, 0x3A);
+const COL_TRACK: COLORREF = rgb(0xE8, 0xEA, 0xEE);
 
-// macOS window control dots
-const COL_TRAFFIC_RED: COLORREF = rgb(0xFF, 0x5F, 0x57);
-const COL_TRAFFIC_YELLOW: COLORREF = rgb(0xFE, 0xBC, 0x2E);
-const COL_TRAFFIC_GREEN: COLORREF = rgb(0x28, 0xC8, 0x40);
+// Semantic pills (soft pastel, no harsh borders)
+const COL_QUEUE_BG: COLORREF = rgb(0xF1, 0xF3, 0xF5);
+const COL_QUEUE_FG: COLORREF = rgb(0x52, 0x58, 0x66);
+const COL_RUN_BG: COLORREF = rgb(0xEF, 0xF6, 0xFF);
+const COL_RUN_FG: COLORREF = rgb(0x1D, 0x4E, 0xD8);
+const COL_OK_BG: COLORREF = rgb(0xF0, 0xFD, 0xF4);
+const COL_OK_FG: COLORREF = rgb(0x15, 0x80, 0x3D);
+const COL_WARN_BG: COLORREF = rgb(0xFF, 0xFB, 0xEB);
+const COL_WARN_FG: COLORREF = rgb(0xB4, 0x53, 0x09);
+const COL_FAIL_BG: COLORREF = rgb(0xFE, 0xF2, 0xF2);
+const COL_FAIL_FG: COLORREF = rgb(0xB9, 0x1C, 0x1C);
+
+// Light minimalist console surface
+const COL_LOG_BG: COLORREF = rgb(0xFC, 0xFD, 0xFE);
+const COL_LOG_HDR: COLORREF = rgb(0xFF, 0xFF, 0xFF);
+const COL_LOG_TEXT: COLORREF = rgb(0x33, 0x41, 0x55);
+const COL_LOG_TIME: COLORREF = rgb(0x94, 0xA3, 0xB8);
+const COL_LOG_BLUE: COLORREF = rgb(0x1D, 0x4E, 0xD8);
+const COL_LOG_GREEN: COLORREF = rgb(0x15, 0x80, 0x3D);
+const COL_LOG_AMBER: COLORREF = rgb(0xB4, 0x53, 0x09);
+const COL_LOG_RED: COLORREF = rgb(0xB9, 0x1C, 0x1C);
 
 // ---------------------------------------------------------------- events & state
 
@@ -301,14 +288,14 @@ impl Fonts {
         let ui = w!("Microsoft YaHei UI");
         let mono = w!("Consolas");
         Self {
-            title: mk(16.0, FW_SEMIBOLD.0 as i32, ui),
-            section: mk(10.0, FW_SEMIBOLD.0 as i32, ui),
+            title: mk(15.0, FW_SEMIBOLD.0 as i32, ui),
+            section: mk(9.5, FW_SEMIBOLD.0 as i32, ui),
             body: mk(9.0, FW_NORMAL.0 as i32, ui),
             body_bold: mk(9.0, FW_SEMIBOLD.0 as i32, ui),
             small: mk(8.0, FW_NORMAL.0 as i32, ui),
             small_bold: mk(8.0, FW_SEMIBOLD.0 as i32, ui),
-            metric: mk(15.0, FW_SEMIBOLD.0 as i32, ui),
-            cta: mk(9.5, FW_SEMIBOLD.0 as i32, ui),
+            metric: mk(18.0, FW_SEMIBOLD.0 as i32, ui),
+            cta: mk(9.0, FW_SEMIBOLD.0 as i32, ui),
             log: mk(9.0, FW_NORMAL.0 as i32, mono),
         }
     }
@@ -377,12 +364,12 @@ struct Layout {
     main_w: i32,
     toolbar_y: i32,
     toolbar_h: i32,
-    // Sidebar bottom status card
+    // Sidebar bottom status strip
     sb_status_card: RECT,
     sb_progress: RECT,
-    // Bottom docked activity strip (pages 0, 1, 2)
+    // Bottom minimal activity line (pages 0, 1, 2)
     activity_bar: RECT,
-    // Page 0: 2-column grid (left: cards 0, 2, 3; right: card 1 + summary card)
+    // Page 0: 2-column grid (left: cards 0, 2, 3; right: card 1 + summary bar)
     cards: [RECT; 4],
     card_hdr_h: i32,
     row_rects: [RECT; STEP_COUNT],
@@ -392,9 +379,10 @@ struct Layout {
     tool_bsod_card: RECT,
     tool_rec_card: RECT,
     tool_npi_card: RECT,
-    // Page 2: 2x7 App Store grid
-    app_cards: [RECT; APP_COUNT],
-    // Page 3: full-size dark Terminal log card
+    // Page 2: 2 grouped list cards (7 apps each)
+    app_cols: [RECT; 2],
+    app_rows: [RECT; APP_COUNT],
+    // Page 3: full-size light minimalist log card
     log_card: RECT,
     log_hdr_h: i32,
 }
@@ -407,24 +395,25 @@ impl Default for Layout {
             client_h: BASE_CLIENT_H,
             sidebar_w: SIDEBAR_W,
             header_h: HEADER_H,
-            main_x: SIDEBAR_W + 20,
-            main_w: BASE_CLIENT_W - SIDEBAR_W - 40,
-            toolbar_y: HEADER_H + 10,
-            toolbar_h: 28,
+            main_x: SIDEBAR_W + 28,
+            main_w: BASE_CLIENT_W - SIDEBAR_W - 56,
+            toolbar_y: HEADER_H + 12,
+            toolbar_h: 30,
             sb_status_card: z,
             sb_progress: z,
             activity_bar: z,
             cards: [z; 4],
-            card_hdr_h: 30,
+            card_hdr_h: 22,
             row_rects: [z; STEP_COUNT],
             sub_row_rect: z,
             summary_card: z,
             tool_bsod_card: z,
             tool_rec_card: z,
             tool_npi_card: z,
-            app_cards: [z; APP_COUNT],
+            app_cols: [z; 2],
+            app_rows: [z; APP_COUNT],
             log_card: z,
-            log_hdr_h: 38,
+            log_hdr_h: 46,
         }
     }
 }
@@ -648,11 +637,11 @@ unsafe fn create_app_window_icon() -> HICON {
                             g_acc += 255.0;
                             b_acc += 255.0;
                         } else {
-                            // Subtle vertical Apple Blue gradient (#1E90FF -> #0066E6)
+                            // Subtle vertical graphite-ink gradient (#2A2A2F -> #18181B)
                             let t = (fy / sz as f32).clamp(0.0, 1.0);
-                            r_acc += 30.0 * (1.0 - t) + 0.0 * t;
-                            g_acc += 144.0 * (1.0 - t) + 102.0 * t;
-                            b_acc += 255.0 * (1.0 - t) + 230.0 * t;
+                            r_acc += 42.0 * (1.0 - t) + 24.0 * t;
+                            g_acc += 42.0 * (1.0 - t) + 24.0 * t;
+                            b_acc += 47.0 * (1.0 - t) + 27.0 * t;
                         }
                     }
                 }
@@ -942,7 +931,7 @@ unsafe fn draw_nav_vector_icon(hdc: HDC, id: i32, cx: i32, cy: i32, d: u32, colo
     }
 }
 
-/// Draw an iOS/macOS rounded pill toggle switch (`32x18` baseline).
+/// Draw a clean minimalist pill toggle switch (`30x17` baseline).
 unsafe fn draw_toggle_switch(
     hdc: HDC,
     rc: RECT,
@@ -952,16 +941,16 @@ unsafe fn draw_toggle_switch(
     d: u32,
 ) {
     let s = |v: i32| sc(v, d);
-    let tw = s(32);
-    let th = s(18);
+    let tw = s(30);
+    let th = s(17);
     let ty = rc.top + ((rc.bottom - rc.top) - th) / 2;
     let tx = rc.left;
     let tr = RECT { left: tx, top: ty, right: tx + tw, bottom: ty + th };
 
     let track_col = if disabled {
-        if on { COL_ACCENT_DISABLED } else { COL_TRACK }
+        if on { COL_INK_DISABLED } else { COL_TRACK }
     } else if on {
-        if hovered { COL_ACCENT_HOVER } else { COL_ACCENT }
+        if hovered { COL_INK_HOVER } else { COL_INK }
     } else if hovered {
         COL_TOGGLE_OFF_HOVER
     } else {
@@ -981,7 +970,7 @@ unsafe fn draw_toggle_switch(
     );
 }
 
-/// Draw a crisp Apple-style circular checkmark badge.
+/// Draw a clean minimalist circular checkmark badge.
 unsafe fn draw_circle_check(
     hdc: HDC,
     rc: RECT,
@@ -991,18 +980,18 @@ unsafe fn draw_circle_check(
     d: u32,
 ) {
     let s = |v: i32| sc(v, d);
-    let diam = s(20);
+    let diam = s(18);
     let x = rc.left + ((rc.right - rc.left) - diam) / 2;
     let y = rc.top + ((rc.bottom - rc.top) - diam) / 2;
     let cr = RECT { left: x, top: y, right: x + diam, bottom: y + diam };
 
     if checked {
         let fill = if disabled {
-            COL_ACCENT_DISABLED
+            COL_INK_DISABLED
         } else if hovered {
-            COL_ACCENT_HOVER
+            COL_INK_HOVER
         } else {
-            COL_ACCENT
+            COL_INK
         };
         fill_round_rect(hdc, cr, diam, fill, None);
         let pn = CreatePen(PS_SOLID, s(2).max(1), COL_SURFACE);
@@ -1012,13 +1001,13 @@ unsafe fn draw_circle_check(
         let pts = [
             POINT { x: cx - s(4), y: cy },
             POINT { x: cx - s(1), y: cy + s(3) },
-            POINT { x: cx + s(5), y: cy - s(3) },
+            POINT { x: cx + s(4), y: cy - s(3) },
         ];
         let _ = Polyline(hdc, &pts);
         SelectObject(hdc, op);
         let _ = DeleteObject(pn);
     } else {
-        let border = if hovered && !disabled { COL_ACCENT } else { COL_BTN_BORDER_HOVER };
+        let border = if hovered && !disabled { COL_INK } else { COL_INPUT_BORDER };
         fill_round_rect(hdc, cr, diam, COL_SURFACE, Some(border));
     }
 }
@@ -1693,11 +1682,11 @@ impl AppState {
 
         let sidebar_w = s(SIDEBAR_W);
         let header_h = s(HEADER_H);
-        let pad_x = s(22);
+        let pad_x = s(28);
         let main_x = sidebar_w + pad_x;
-        let main_w = (client_w - main_x - pad_x).max(s(740));
-        let toolbar_y = header_h + s(10);
-        let toolbar_h = s(28);
+        let main_w = (client_w - main_x - pad_x).max(s(700));
+        let toolbar_y = header_h + s(12);
+        let toolbar_h = s(30);
         let activity_h = s(ACTIVITY_H);
         let activity_bar = RECT {
             left: sidebar_w,
@@ -1705,37 +1694,37 @@ impl AppState {
             right: client_w,
             bottom: client_h,
         };
-        let body_bottom = activity_bar.top - s(14);
+        let body_bottom = activity_bar.top - s(12);
 
-        // Sidebar nav pills (4 pages)
+        // Sidebar navigation items (generous 6px gap)
         let mut ny = s(84);
         for b in self.nav_btns {
-            moves.push((b, s(12), ny, sidebar_w - s(24), s(38)));
-            ny += s(44);
+            moves.push((b, s(12), ny, sidebar_w - s(24), s(36)));
+            ny += s(42);
         }
 
-        // Sidebar bottom live status card
+        // Sidebar bottom quiet status strip (borderless, hairline separated)
         let sb_status_card = RECT {
-            left: s(12),
-            top: client_h - s(112),
-            right: sidebar_w - s(12),
-            bottom: client_h - s(14),
+            left: s(14),
+            top: client_h - s(76),
+            right: sidebar_w - s(14),
+            bottom: client_h - s(12),
         };
         let sb_progress = RECT {
-            left: sb_status_card.left + s(12),
-            top: sb_status_card.top + s(48),
-            right: sb_status_card.right - s(12),
-            bottom: sb_status_card.top + s(54),
+            left: sb_status_card.left + s(4),
+            top: sb_status_card.top + s(32),
+            right: sb_status_card.right - s(4),
+            bottom: sb_status_card.top + s(36),
         };
 
         // Hero header primary action button
-        let cta_w = s(158);
-        let cta_h = s(36);
+        let cta_w = s(144);
+        let cta_h = s(34);
         moves.push((self.btn_cta, main_x + main_w - cta_w, (header_h - cta_h) / 2, cta_w, cta_h));
 
-        // Bottom activity strip right button ("查看日志 ›")
-        let ol_w = s(76);
-        let ol_h = s(24);
+        // Subtle footer text-link button ("查看日志 ›")
+        let ol_w = s(72);
+        let ol_h = s(22);
         moves.push((
             self.btn_open_logs,
             client_w - pad_x - ol_w,
@@ -1744,28 +1733,28 @@ impl AppState {
             ol_h,
         ));
 
-        // ---------------- Page 0: Optimization (SwiftUI .formStyle(.grouped) 2-Column) ----------------
-        let seg_pad = s(3);
-        let mut bx = main_x + seg_pad;
-        moves.push((self.btn_all, bx, toolbar_y + seg_pad, s(58), toolbar_h - seg_pad * 2));
-        bx += s(60);
-        moves.push((self.btn_none, bx, toolbar_y + seg_pad, s(66), toolbar_h - seg_pad * 2));
-        bx += s(68);
-        moves.push((self.btn_sys, bx, toolbar_y + seg_pad, s(82), toolbar_h - seg_pad * 2));
-
-        let col_gap = s(18);
+        let col_gap = s(20);
         let col_w = (main_w - col_gap) / 2;
         let left_x = main_x;
         let right_x = main_x + col_w + col_gap;
-        let grid_y = toolbar_y + toolbar_h + s(10);
-        // SwiftUI Section header floats OUTSIDE above the white grouped card
+
+        // ---------------- Page 0: Optimization (Minimalist 2-Column Grouped Lists) ----------------
+        let seg_pad = s(3);
+        let mut bx = main_x + seg_pad;
+        moves.push((self.btn_all, bx, toolbar_y + seg_pad, s(56), toolbar_h - seg_pad * 2));
+        bx += s(58);
+        moves.push((self.btn_none, bx, toolbar_y + seg_pad, s(62), toolbar_h - seg_pad * 2));
+        bx += s(64);
+        moves.push((self.btn_sys, bx, toolbar_y + seg_pad, s(76), toolbar_h - seg_pad * 2));
+
+        let grid_y = toolbar_y + toolbar_h + s(16);
         let card_hdr_h = s(22);
-        let card_gap = s(10);
+        let card_gap = s(14);
         let mut row_rects = [RECT::default(); STEP_COUNT];
         let mut cards = [RECT::default(); 4];
         let mut sub_row_rect = RECT::default();
 
-        let toggle_w = s(32);
+        let toggle_w = s(30);
         let toggle_h = s(22);
         let exec_w = s(42);
         let exec_h = s(22);
@@ -1779,21 +1768,20 @@ impl AppState {
                 .filter(|(_, m)| m.category == cat)
                 .map(|(i, _)| i)
                 .collect();
-            let sub_h = if has_sub { s(30) } else { 0 };
+            let sub_h = if has_sub { s(32) } else { 0 };
             let body_h = indices.len() as i32 * row_h + sub_h;
             let body_top = y + card_hdr_h;
             cards[cat] = RECT { left: x, top: body_top, right: x + w, bottom: body_top + body_h };
             let mut ry = body_top;
             for idx in indices {
-                row_rects[idx] = RECT { left: x + s(2), top: ry, right: x + w - s(2), bottom: ry + row_h };
-                // SwiftUI trailing Toggle on far right; bordered Exec button left of Toggle
-                let tgl_x = x + w - s(12) - toggle_w;
-                let ex_x = tgl_x - s(6) - exec_w;
+                row_rects[idx] = RECT { left: x + s(1), top: ry, right: x + w - s(1), bottom: ry + row_h };
+                let tgl_x = x + w - s(14) - toggle_w;
+                let ex_x = tgl_x - s(10) - exec_w;
                 moves.push((self.checks[idx], tgl_x, ry + (row_h - toggle_h) / 2, toggle_w, toggle_h));
                 moves.push((self.exec_btns[idx], ex_x, ry + (row_h - exec_h) / 2, exec_w, exec_h));
                 ry += row_h;
                 if idx == 11 {
-                    *sub_row_rect = RECT { left: x + s(14), top: ry, right: x + w - s(14), bottom: ry + sub_h };
+                    *sub_row_rect = RECT { left: x + s(24), top: ry, right: x + w - s(14), bottom: ry + sub_h };
                     moves.push((self.nvidia_app, tgl_x, ry + (sub_h - toggle_h) / 2, toggle_w, toggle_h));
                     ry += sub_h;
                 }
@@ -1802,107 +1790,112 @@ impl AppState {
         };
 
         // Left column: cat 0 (3), cat 2 (3), cat 3 (2 + sub)
-        let row_h_left = ((body_bottom - grid_y - card_gap * 2 - card_hdr_h * 3 - s(30)) / 8).clamp(s(42), s(52));
+        let row_h_left = ((body_bottom - grid_y - card_gap * 2 - card_hdr_h * 3 - s(32)) / 8).clamp(s(44), s(54));
         let y0_end = place_card_rows(0, left_x, grid_y, col_w, row_h_left, false, &mut cards, &mut row_rects, &mut sub_row_rect, &mut moves);
         let y2_end = place_card_rows(2, left_x, y0_end + card_gap, col_w, row_h_left, false, &mut cards, &mut row_rects, &mut sub_row_rect, &mut moves);
         let left_bottom = place_card_rows(3, left_x, y2_end + card_gap, col_w, row_h_left, true, &mut cards, &mut row_rects, &mut sub_row_rect, &mut moves);
 
-        // Right column: cat 1 (7 items) + summary metric card aligned to left_bottom
-        let row_h_right = ((left_bottom - grid_y - card_hdr_h - card_gap - s(112)) / 7).clamp(s(42), s(54));
+        // Right column: cat 1 (7 items) + calm horizontal summary bar aligned to left_bottom
+        let row_h_right = ((left_bottom - grid_y - card_hdr_h - card_gap - s(96)) / 7).clamp(s(44), s(52));
         let y1_end = place_card_rows(1, right_x, grid_y, col_w, row_h_right, false, &mut cards, &mut row_rects, &mut sub_row_rect, &mut moves);
         let summary_card = RECT {
             left: right_x,
             top: y1_end + card_gap,
             right: right_x + col_w,
-            bottom: left_bottom.max(y1_end + card_gap + s(106)),
+            bottom: left_bottom.max(y1_end + card_gap + s(90)),
         };
 
-        // ---------------- Page 1: Tools (Top 2-col + Bottom Full-Width NPI) ----------------
-        let tool_top = header_h + s(12);
-        let top_card_h = s(202);
+        // ---------------- Page 1: Tools (Airy 2-col top + full-width NPI) ----------------
+        let tool_top = header_h + s(14);
+        let top_card_h = s(212);
         let tool_bsod_card = RECT { left: left_x, top: tool_top, right: left_x + col_w, bottom: tool_top + top_card_h };
         let tool_rec_card = RECT { left: right_x, top: tool_top, right: right_x + col_w, bottom: tool_top + top_card_h };
-        let npi_top = tool_top + top_card_h + s(14);
-        let tool_npi_card = RECT { left: main_x, top: npi_top, right: main_x + main_w, bottom: body_bottom.max(npi_top + s(280)) };
-        let cp = s(18);
+        let npi_top = tool_top + top_card_h + s(18);
+        let tool_npi_card = RECT { left: main_x, top: npi_top, right: main_x + main_w, bottom: body_bottom.max(npi_top + s(290)) };
+        let cp = s(22);
 
         // BSOD card
-        let b_y = tool_bsod_card.bottom - s(46);
-        moves.push((self.btn_bsod_scan, tool_bsod_card.left + cp, b_y, s(120), s(30)));
-        moves.push((self.btn_bsod_open, tool_bsod_card.left + cp + s(130), b_y, s(152), s(30)));
+        let b_y = tool_bsod_card.bottom - s(50);
+        moves.push((self.btn_bsod_scan, tool_bsod_card.left + cp, b_y, s(116), s(30)));
+        moves.push((self.btn_bsod_open, tool_bsod_card.left + cp + s(126), b_y, s(148), s(30)));
 
         // NVIDIA Recording Path card
-        let rec_edit_y = tool_rec_card.top + s(76);
-        let browse_w = s(84);
-        let rec_edit_w = (col_w - cp * 2 - browse_w - s(8)).max(s(160));
-        moves.push((self.edit_rec_target, tool_rec_card.left + cp + s(8), rec_edit_y + s(5), (rec_edit_w - s(16)).max(s(80)), s(18)));
-        moves.push((self.btn_rec_browse, tool_rec_card.left + cp + rec_edit_w + s(8), rec_edit_y, browse_w, s(28)));
-        let rec_chk_y = rec_edit_y + s(34);
-        let rec_ck_w = ((col_w - cp * 2 - s(8)) / 2).max(s(140));
+        let rec_edit_y = tool_rec_card.top + s(74);
+        let browse_w = s(82);
+        let rec_edit_w = (col_w - cp * 2 - browse_w - s(8)).max(s(140));
+        moves.push((self.edit_rec_target, tool_rec_card.left + cp + s(10), rec_edit_y + s(6), (rec_edit_w - s(20)).max(s(80)), s(18)));
+        moves.push((self.btn_rec_browse, tool_rec_card.left + cp + rec_edit_w + s(8), rec_edit_y, browse_w, s(30)));
+        let rec_chk_y = rec_edit_y + s(40);
+        let rec_ck_w = ((col_w - cp * 2 - s(8)) / 2).max(s(130));
         moves.push((self.chk_rec_move, tool_rec_card.left + cp, rec_chk_y, rec_ck_w, s(22)));
         moves.push((self.chk_rec_temp, tool_rec_card.left + cp + rec_ck_w + s(8), rec_chk_y, rec_ck_w, s(22)));
-        let rec_act_y = tool_rec_card.bottom - s(46);
-        moves.push((self.btn_rec_apply, tool_rec_card.left + cp, rec_act_y, s(126), s(30)));
-        moves.push((self.btn_rec_refresh, tool_rec_card.left + cp + s(136), rec_act_y, s(96), s(30)));
+        let rec_act_y = tool_rec_card.bottom - s(50);
+        moves.push((self.btn_rec_apply, tool_rec_card.left + cp, rec_act_y, s(118), s(30)));
+        moves.push((self.btn_rec_refresh, tool_rec_card.left + cp + s(128), rec_act_y, s(88), s(30)));
 
         // NPI card (full width)
-        let nh_y = tool_npi_card.top + s(44);
-        moves.push((self.btn_npi_open, tool_npi_card.right - cp - s(88), nh_y, s(88), s(26)));
-        moves.push((self.btn_npi_dl, tool_npi_card.right - cp - s(184), nh_y, s(88), s(26)));
+        let nh_y = tool_npi_card.top + s(48);
+        moves.push((self.btn_npi_open, tool_npi_card.right - cp - s(84), nh_y, s(84), s(28)));
+        moves.push((self.btn_npi_dl, tool_npi_card.right - cp - s(176), nh_y, s(84), s(28)));
 
-        let ne_y = tool_npi_card.top + s(82);
-        let scan_w = s(108);
-        let pick_w = s(92);
-        let nedit_w = (main_w - cp * 2 - scan_w - pick_w - s(16)).max(s(220));
-        moves.push((self.edit_npi_exe, tool_npi_card.left + cp + s(8), ne_y + s(5), (nedit_w - s(16)).max(s(120)), s(18)));
-        moves.push((self.btn_npi_browse, tool_npi_card.left + cp + nedit_w + s(8), ne_y, pick_w, s(28)));
-        moves.push((self.btn_npi_scan, tool_npi_card.left + cp + nedit_w + pick_w + s(16), ne_y, scan_w, s(28)));
+        let ne_y = tool_npi_card.top + s(90);
+        let scan_w = s(104);
+        let pick_w = s(86);
+        let nedit_w = (main_w - cp * 2 - scan_w - pick_w - s(16)).max(s(200));
+        moves.push((self.edit_npi_exe, tool_npi_card.left + cp + s(10), ne_y + s(6), (nedit_w - s(20)).max(s(120)), s(18)));
+        moves.push((self.btn_npi_browse, tool_npi_card.left + cp + nedit_w + s(8), ne_y, pick_w, s(30)));
+        moves.push((self.btn_npi_scan, tool_npi_card.left + cp + nedit_w + pick_w + s(16), ne_y, scan_w, s(30)));
 
-        let nb_y = ne_y + s(38);
-        let nb_w = s(140);
+        let nb_y = ne_y + s(42);
+        let nb_w = s(128);
         moves.push((self.btn_npi_disable, tool_npi_card.left + cp, nb_y, nb_w, s(30)));
         moves.push((self.btn_npi_whitelist, tool_npi_card.left + cp + nb_w + s(10), nb_y, nb_w, s(30)));
         moves.push((self.btn_npi_default, tool_npi_card.left + cp + (nb_w + s(10)) * 2, nb_y, nb_w, s(30)));
 
-        let nl_y = nb_y + s(58);
-        let nl_h = (tool_npi_card.bottom - s(16) - nl_y).max(s(90));
-        moves.push((self.list_npi_rules, tool_npi_card.left + cp + s(6), nl_y + s(5), (main_w - cp * 2 - s(12)).max(s(120)), (nl_h - s(10)).max(s(60))));
+        let nl_y = nb_y + s(64);
+        let nl_h = (tool_npi_card.bottom - s(18) - nl_y).max(s(80));
+        moves.push((self.list_npi_rules, tool_npi_card.left + cp + s(10), nl_y + s(6), (main_w - cp * 2 - s(20)).max(s(120)), (nl_h - s(12)).max(s(50))));
 
-        // ---------------- Page 2: Apps (Spacious 2x7 App Store Grid) ----------------
+        // ---------------- Page 2: Apps (2 serene grouped list cards, 7 rows each) ----------------
         let mut ax = main_x + seg_pad;
-        moves.push((self.btn_app_all, ax, toolbar_y + seg_pad, s(58), toolbar_h - seg_pad * 2));
-        ax += s(60);
-        moves.push((self.btn_app_none, ax, toolbar_y + seg_pad, s(66), toolbar_h - seg_pad * 2));
-        // SwiftUI Toggle: leading label "支持时静默安装" (painted) + trailing pill switch
-        moves.push((self.chk_app_silent, main_x + s(246), toolbar_y + (toolbar_h - toggle_h) / 2, toggle_w, toggle_h));
+        moves.push((self.btn_app_all, ax, toolbar_y + seg_pad, s(56), toolbar_h - seg_pad * 2));
+        ax += s(58);
+        moves.push((self.btn_app_none, ax, toolbar_y + seg_pad, s(62), toolbar_h - seg_pad * 2));
+        moves.push((self.chk_app_silent, main_x + s(242), toolbar_y + (toolbar_h - toggle_h) / 2, toggle_w, toggle_h));
 
-        let app_grid_y = toolbar_y + toolbar_h + s(12);
-        let app_row_gap = s(10);
-        let app_card_h = ((body_bottom - app_grid_y - app_row_gap * 6) / 7).clamp(s(60), s(76));
-        let mut app_cards = [RECT::default(); APP_COUNT];
+        let app_grid_y = toolbar_y + toolbar_h + s(16);
+        let app_col_h = (body_bottom - app_grid_y).max(s(420));
+        let app_cols = [
+            RECT { left: left_x, top: app_grid_y, right: left_x + col_w, bottom: app_grid_y + app_col_h },
+            RECT { left: right_x, top: app_grid_y, right: right_x + col_w, bottom: app_grid_y + app_col_h },
+        ];
+        let per_col = (APP_COUNT + 1) / 2;
+        let app_row_h = app_col_h / per_col as i32;
+        let mut app_rows = [RECT::default(); APP_COUNT];
         for i in 0..APP_COUNT {
-            let col = (i % 2) as i32;
-            let row = (i / 2) as i32;
-            let x = main_x + col * (col_w + col_gap);
-            let y = app_grid_y + row * (app_card_h + app_row_gap);
-            let rc = RECT { left: x, top: y, right: x + col_w, bottom: y + app_card_h };
-            app_cards[i] = rc;
+            let col = i / per_col;
+            let row = i % per_col;
+            let crc = app_cols[col];
+            let ry = crc.top + row as i32 * app_row_h;
+            let rb = if row == per_col - 1 { crc.bottom } else { ry + app_row_h };
+            let rc = RECT { left: crc.left + s(1), top: ry, right: crc.right - s(1), bottom: rb };
+            app_rows[i] = rc;
 
-            let ck_sz = s(24);
-            moves.push((self.app_checks[i], rc.left + s(14), rc.top + (app_card_h - ck_sz) / 2, ck_sz, ck_sz));
+            let ck_sz = s(22);
+            moves.push((self.app_checks[i], rc.left + s(14), rc.top + ((rb - ry) - ck_sz) / 2, ck_sz, ck_sz));
 
-            let site_w = s(50);
-            let inst_w = s(54);
-            let bh = s(28);
-            let aby = rc.top + (app_card_h - bh) / 2;
+            let site_w = s(46);
+            let inst_w = s(52);
+            let bh = s(26);
+            let aby = rc.top + ((rb - ry) - bh) / 2;
             let site_x = rc.right - s(14) - site_w;
             let inst_x = site_x - s(8) - inst_w;
             moves.push((self.app_install_btns[i], inst_x, aby, inst_w, bh));
             moves.push((self.app_site_btns[i], site_x, aby, site_w, bh));
         }
 
-        // ---------------- Page 3: Dedicated Full-Size macOS Terminal Logs ----------------
-        let log_top = header_h + s(12);
+        // ---------------- Page 3: Unified Light Minimalist Logs Card ----------------
+        let log_top = header_h + s(14);
         let log_bottom = client_h - s(36);
         let log_card = RECT {
             left: main_x,
@@ -1910,12 +1903,12 @@ impl AppState {
             right: main_x + main_w,
             bottom: log_bottom.max(log_top + s(260)),
         };
-        let log_hdr_h = s(40);
+        let log_hdr_h = s(46);
         let lb_h = s(26);
         let lb_y = log_card.top + (log_hdr_h - lb_h) / 2;
         let lb_w = s(68);
-        let lb_gap = s(6);
-        let clear_x = log_card.right - s(14) - lb_w;
+        let lb_gap = s(8);
+        let clear_x = log_card.right - s(16) - lb_w;
         let dir_x = clear_x - lb_gap - lb_w;
         let exp_x = dir_x - lb_gap - lb_w;
         let copy_x = exp_x - lb_gap - lb_w;
@@ -1931,10 +1924,10 @@ impl AppState {
         moves.push((self.log, log_x, log_y, log_w, log_h));
 
         let inner_rc = RECT {
-            left: s(14),
-            top: s(12),
-            right: (log_w - s(14)).max(s(80)),
-            bottom: (log_h - s(10)).max(s(60)),
+            left: s(20),
+            top: s(16),
+            right: (log_w - s(20)).max(s(80)),
+            bottom: (log_h - s(14)).max(s(60)),
         };
 
         let layout = Layout {
@@ -1957,7 +1950,8 @@ impl AppState {
             tool_bsod_card,
             tool_rec_card,
             tool_npi_card,
-            app_cards,
+            app_cols,
+            app_rows,
             log_card,
             log_hdr_h,
         };
@@ -2019,25 +2013,18 @@ impl AppState {
         FillRect(hdc, &RECT { left: sw - 1, top: 0, right: sw, bottom: h }, div_br);
         let _ = DeleteObject(div_br);
 
-        // Brand Squircle + subtle sheen
-        let badge = RECT { left: s(14), top: s(14), right: s(48), bottom: s(48) };
-        fill_round_rect(hdc, badge, s(16), COL_ACCENT, Some(COL_ACCENT_HOVER));
-        fill_round_rect(
-            hdc,
-            RECT { left: badge.left + s(3), top: badge.top + s(2), right: badge.right - s(3), bottom: badge.top + s(15) },
-            s(10),
-            COL_ACCENT_SHEEN,
-            None,
-        );
+        // Flat minimalist graphite-ink brand mark (no glossy sheen)
+        let badge = RECT { left: s(16), top: s(16), right: s(46), bottom: s(46) };
+        fill_round_rect(hdc, badge, s(14), COL_INK, None);
         let bx = badge.left;
         let by = badge.top;
         let pts = [
-            POINT { x: bx + s(20), y: by + s(6) },
-            POINT { x: bx + s(10), y: by + s(19) },
-            POINT { x: bx + s(16), y: by + s(19) },
-            POINT { x: bx + s(14), y: by + s(28) },
-            POINT { x: bx + s(24), y: by + s(15) },
-            POINT { x: bx + s(18), y: by + s(15) },
+            POINT { x: bx + s(18), y: by + s(5) },
+            POINT { x: bx + s(9), y: by + s(17) },
+            POINT { x: bx + s(14), y: by + s(17) },
+            POINT { x: bx + s(12), y: by + s(25) },
+            POINT { x: bx + s(21), y: by + s(13) },
+            POINT { x: bx + s(16), y: by + s(13) },
         ];
         let wb = CreateSolidBrush(COL_SURFACE);
         let wp = CreatePen(PS_SOLID, 1, COL_SURFACE);
@@ -2052,15 +2039,15 @@ impl AppState {
         draw_rect_text(
             hdc,
             "一键优化",
-            RECT { left: s(58), top: s(14), right: sw - s(10), bottom: s(33) },
+            RECT { left: s(56), top: s(15), right: sw - s(10), bottom: s(32) },
             self.fonts.section,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
         draw_rect_text(
             hdc,
-            &format!("v{APP_VERSION} · Win11"),
-            RECT { left: s(58), top: s(31), right: sw - s(10), bottom: s(47) },
+            &format!("v{APP_VERSION}"),
+            RECT { left: s(56), top: s(31), right: sw - s(10), bottom: s(47) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2069,79 +2056,88 @@ impl AppState {
         draw_rect_text(
             hdc,
             "工作区",
-            RECT { left: s(18), top: s(60), right: sw - s(10), bottom: s(78) },
-            self.fonts.small_bold,
+            RECT { left: s(20), top: s(62), right: sw - s(10), bottom: s(78) },
+            self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
 
-        // Live bottom status card in sidebar
+        // Minimal borderless bottom status strip separated by a single hairline
         let sc_rc = self.layout.sb_status_card;
-        fill_round_rect(hdc, sc_rc, s(18), COL_SURFACE, Some(COL_SIDEBAR_DIV));
+        let line_br = CreateSolidBrush(COL_DIVIDER);
+        FillRect(
+            hdc,
+            &RECT { left: sc_rc.left, top: sc_rc.top, right: sc_rc.right, bottom: sc_rc.top + 1 },
+            line_br,
+        );
+        let _ = DeleteObject(line_br);
+
         let (ok, skip, issue) = self.summary_counts();
         let (status_title, pct, dot_col) = if self.running {
             let p = if self.job_total > 0 { (self.job_done * 100 / self.job_total).min(99) } else { 0 };
-            ("正在执行任务", p, COL_ACCENT)
+            ("执行中", p, COL_ACCENT)
         } else if self.page == Page::Optimize && self.job_total > 0 && self.job_done == self.job_total {
-            if issue > 0 { ("部分需注意", 100, COL_ORANGE) } else { ("全部已完成", 100, COL_GREEN) }
+            if issue > 0 { ("部分需注意", 100, COL_ORANGE) } else { ("已完成", 100, COL_GREEN) }
         } else {
-            ("系统就绪", 0, COL_GREEN)
+            ("就绪", 0, COL_GREEN)
         };
-        fill_dot(hdc, sc_rc.left + s(16), sc_rc.top + s(19), s(7), dot_col);
+        fill_dot(hdc, sc_rc.left + s(6), sc_rc.top + s(20), s(6), dot_col);
         draw_rect_text(
             hdc,
             status_title,
-            RECT { left: sc_rc.left + s(26), top: sc_rc.top + s(10), right: sc_rc.right - s(40), bottom: sc_rc.top + s(28) },
+            RECT { left: sc_rc.left + s(16), top: sc_rc.top + s(10), right: sc_rc.right - s(38), bottom: sc_rc.top + s(29) },
             self.fonts.small_bold,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
-        draw_rect_text(
-            hdc,
-            &format!("{pct}%"),
-            RECT { left: sc_rc.right - s(44), top: sc_rc.top + s(10), right: sc_rc.right - s(12), bottom: sc_rc.top + s(28) },
-            self.fonts.small_bold,
-            if self.running { COL_ACCENT } else { COL_TEXT_MUTED },
-            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
-        );
-        draw_rect_text(
-            hdc,
-            &format!("完成 {ok} · 跳过 {skip} · 提示 {issue}"),
-            RECT { left: sc_rc.left + s(12), top: sc_rc.top + s(28), right: sc_rc.right - s(12), bottom: sc_rc.top + s(44) },
-            self.fonts.small,
-            COL_TEXT_MUTED,
-            (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-        );
+        if self.running || pct > 0 {
+            draw_rect_text(
+                hdc,
+                &format!("{pct}%"),
+                RECT { left: sc_rc.right - s(42), top: sc_rc.top + s(10), right: sc_rc.right - s(4), bottom: sc_rc.top + s(29) },
+                self.fonts.small,
+                if self.running { COL_ACCENT } else { COL_TEXT_MUTED },
+                (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
+            );
 
-        let tr = self.layout.sb_progress;
-        let cap = (tr.bottom - tr.top).max(s(6));
-        fill_round_rect(hdc, tr, cap, COL_TRACK, None);
-        let tw = tr.right - tr.left;
-        if self.running {
-            let base = if self.job_total > 0 { self.job_done as f32 / self.job_total as f32 } else { 0.0 };
-            let fw = ((tw as f32) * (base + 0.12 / self.job_total.max(1) as f32)).round() as i32;
-            let fw = fw.clamp(s(12), tw);
-            fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, cap, COL_ACCENT, None);
-            let band = s(36).min(tw / 3);
-            let span = (tw + band).max(1);
-            let off = (self.anim_tick * s(5)) % span;
-            let sl = (tr.left + off - band).max(tr.left);
-            let sr = (tr.left + off).min(tr.right);
-            if sr > sl + s(3) {
-                fill_round_rect(hdc, RECT { left: sl, top: tr.top, right: sr, bottom: tr.bottom }, cap, COL_ACCENT_SHIMMER, None);
+            let tr = self.layout.sb_progress;
+            let cap = (tr.bottom - tr.top).max(s(4));
+            fill_round_rect(hdc, tr, cap, COL_TRACK, None);
+            let tw = tr.right - tr.left;
+            if self.running {
+                let base = if self.job_total > 0 { self.job_done as f32 / self.job_total as f32 } else { 0.0 };
+                let fw = ((tw as f32) * (base + 0.12 / self.job_total.max(1) as f32)).round() as i32;
+                let fw = fw.clamp(s(10), tw);
+                fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, cap, COL_INK, None);
+                let band = s(30).min(tw / 3);
+                let span = (tw + band).max(1);
+                let off = (self.anim_tick * s(5)) % span;
+                let sl = (tr.left + off - band).max(tr.left);
+                let sr = (tr.left + off).min(tr.right);
+                if sr > sl + s(3) {
+                    fill_round_rect(hdc, RECT { left: sl, top: tr.top, right: sr, bottom: tr.bottom }, cap, COL_INK_SHIMMER, None);
+                }
+            } else {
+                let fw = (tw * pct as i32 / 100).clamp(s(8), tw);
+                fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, cap, dot_col, None);
             }
-        } else if pct > 0 {
-            let fw = (tw * pct as i32 / 100).clamp(s(8), tw);
-            fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, cap, dot_col, None);
+        } else if ok + skip + issue > 0 {
+            draw_rect_text(
+                hdc,
+                &format!("完成 {ok} · 跳过 {skip}"),
+                RECT { left: sc_rc.left + s(4), top: sc_rc.top + s(27), right: sc_rc.right, bottom: sc_rc.top + s(42) },
+                self.fonts.small,
+                COL_TEXT_MUTED,
+                (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+            );
         }
 
-        fill_dot(hdc, sc_rc.left + s(16), sc_rc.bottom - s(20), s(6), COL_GREEN);
         draw_rect_text(
             hdc,
-            "管理员权限运行中",
-            RECT { left: sc_rc.left + s(26), top: sc_rc.bottom - s(30), right: sc_rc.right - s(10), bottom: sc_rc.bottom - s(10) },
+            "管理员权限运行",
+            RECT { left: sc_rc.left + s(4), top: sc_rc.bottom - s(24), right: sc_rc.right, bottom: sc_rc.bottom - s(6) },
             self.fonts.small,
-            COL_TEXT_SUB,
+            COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
     }
@@ -2152,22 +2148,32 @@ impl AppState {
         let hh = self.layout.header_h;
         FillRect(hdc, &RECT { left: sx, top: 0, right: w, bottom: hh }, self.brushes.bg);
 
-        let div_br = CreateSolidBrush(COL_BORDER);
-        FillRect(hdc, &RECT { left: sx, top: hh - 1, right: w, bottom: hh }, div_br);
+        // Whisper-light inset divider inside the content margin
+        let div_br = CreateSolidBrush(COL_DIVIDER);
+        FillRect(
+            hdc,
+            &RECT {
+                left: self.layout.main_x,
+                top: hh - 1,
+                right: self.layout.main_x + self.layout.main_w,
+                bottom: hh,
+            },
+            div_br,
+        );
         let _ = DeleteObject(div_br);
 
         let (title, sub) = match self.page {
-            Page::Optimize => ("系统优化", "15 项 Windows 调优 · 内置离线运行库 · 官方驱动自动检测（建议先备份重要数据）"),
-            Page::Tools => ("实用工具", "蓝屏转储与事件分析 · NVIDIA App 录制路径迁移 · 覆盖层按程序开关"),
-            Page::Apps => ("软件安装", "14 款常用装机软件直连官方 CDN / 商店源安装 · 含高清品牌图标"),
-            Page::Logs => ("诊断日志", "全程持久化 UTF-8 追踪日志（含系统快照与命令耗时），便于快速排查问题"),
+            Page::Optimize => ("系统优化", "15 项调优与离线运行库 · 官方驱动检测"),
+            Page::Tools => ("实用工具", "蓝屏分析 · 录制路径迁移 · 覆盖层规则"),
+            Page::Apps => ("软件安装", "14 款常用装机软件官方直连安装"),
+            Page::Logs => ("诊断日志", "全程持久化 UTF-8 运行追踪记录"),
         };
 
-        let right_lim = self.layout.main_x + self.layout.main_w - s(174);
+        let right_lim = self.layout.main_x + self.layout.main_w - s(160);
         draw_rect_text(
             hdc,
             title,
-            RECT { left: self.layout.main_x, top: s(10), right: right_lim, bottom: s(38) },
+            RECT { left: self.layout.main_x, top: s(12), right: right_lim, bottom: s(37) },
             self.fonts.title,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2175,58 +2181,44 @@ impl AppState {
         draw_rect_text(
             hdc,
             sub,
-            RECT { left: self.layout.main_x, top: s(38), right: right_lim, bottom: s(58) },
+            RECT { left: self.layout.main_x, top: s(36), right: right_lim, bottom: s(54) },
             self.fonts.small,
-            COL_TEXT_SUB,
+            COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
     }
 
     unsafe fn paint_opt_toolbar(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
-        // SwiftUI .pickerStyle(.segmented) track behind 全选 | 全不选 | 仅系统项
         let track = RECT {
             left: self.layout.main_x,
             top: self.layout.toolbar_y,
-            right: self.layout.main_x + s(216),
+            right: self.layout.main_x + s(202),
             bottom: self.layout.toolbar_y + self.layout.toolbar_h,
         };
         fill_round_rect(hdc, track, s(14), COL_SEG_TRACK, None);
-        let div_br = CreateSolidBrush(COL_SEG_DIV);
-        let div_top = self.layout.toolbar_y + s(7);
-        let div_bot = self.layout.toolbar_y + self.layout.toolbar_h - s(7);
-        for dx in [s(62), s(130)] {
-            FillRect(
-                hdc,
-                &RECT {
-                    left: self.layout.main_x + dx,
-                    top: div_top,
-                    right: self.layout.main_x + dx + 1,
-                    bottom: div_bot,
-                },
-                div_br,
-            );
-        }
-        let _ = DeleteObject(div_br);
 
+        // Quiet plain text counter (no noisy colored pill)
         let sel = self.selected_opt_count();
-        let pill_txt = format!("已选 {sel} / {STEP_COUNT} 项");
-        let pw = measure_text_w(hdc, &pill_txt, self.fonts.small_bold) + s(20);
-        let prc = RECT {
-            left: self.layout.main_x + self.layout.main_w - pw,
-            top: self.layout.toolbar_y + s(3),
-            right: self.layout.main_x + self.layout.main_w,
-            bottom: self.layout.toolbar_y + self.layout.toolbar_h - s(3),
-        };
-        let (bg, fg) = if sel > 0 { (COL_ACCENT_SOFT, COL_ACCENT) } else { (COL_FAIL_BG, COL_FAIL_FG) };
-        fill_round_rect(hdc, prc, s(22), bg, None);
-        draw_rect_text(hdc, &pill_txt, prc, self.fonts.small_bold, fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
+        let cnt_txt = format!("已选 {sel} / {STEP_COUNT}");
+        draw_rect_text(
+            hdc,
+            &cnt_txt,
+            RECT {
+                left: self.layout.main_x + s(220),
+                top: self.layout.toolbar_y,
+                right: self.layout.main_x + self.layout.main_w,
+                bottom: self.layout.toolbar_y + self.layout.toolbar_h,
+            },
+            self.fonts.small,
+            if sel > 0 { COL_TEXT_MUTED } else { COL_FAIL_FG },
+            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
+        );
     }
 
     unsafe fn paint_opt_cards(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
-        let cat_dots = [COL_ACCENT, COL_INDIGO, COL_ORANGE, COL_GREEN];
-        let toggle_w = s(32);
+        let toggle_w = s(30);
         let exec_w = s(42);
         let pill_w = s(44);
         let pill_h = s(18);
@@ -2234,13 +2226,12 @@ impl AppState {
 
         for cat in 0..4 {
             let rc = self.layout.cards[cat];
-            // SwiftUI floating Section header ABOVE the white rounded grouped card
+            // Clean floating section title above card (no colored dots)
             let hdr_top = rc.top - self.layout.card_hdr_h;
-            fill_dot(hdc, rc.left + s(10), hdr_top + self.layout.card_hdr_h / 2, s(6), cat_dots[cat]);
             draw_rect_text(
                 hdc,
                 CATEGORY_TITLES[cat],
-                RECT { left: rc.left + s(20), top: hdr_top, right: rc.right - s(56), bottom: rc.top - s(2) },
+                RECT { left: rc.left + s(4), top: hdr_top, right: rc.right - s(56), bottom: rc.top - s(4) },
                 self.fonts.small_bold,
                 COL_TEXT_SUB,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2250,48 +2241,47 @@ impl AppState {
             let cat_sel = indices.iter().filter(|&&i| self.step_checked[i]).count();
             draw_rect_text(
                 hdc,
-                &format!("{cat_sel}/{}", indices.len()),
-                RECT { left: rc.right - s(52), top: hdr_top, right: rc.right - s(8), bottom: rc.top - s(2) },
-                self.fonts.small_bold,
+                &format!("{cat_sel} / {}", indices.len()),
+                RECT { left: rc.right - s(52), top: hdr_top, right: rc.right - s(4), bottom: rc.top - s(4) },
+                self.fonts.small,
                 COL_TEXT_MUTED,
                 (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
             );
 
-            // Pure white SwiftUI grouped Section container (no shaded header band!)
-            fill_round_rect(hdc, rc, s(18), COL_SURFACE, Some(COL_BORDER));
+            // Pure white hairline-bordered grouped card
+            fill_round_rect(hdc, rc, s(20), COL_SURFACE, Some(COL_BORDER));
 
             for (pos, &i) in indices.iter().enumerate() {
                 let row = self.layout.row_rects[i];
                 if self.states[i] == StepState::Running {
-                    fill_round_rect(hdc, RECT { left: row.left + s(4), top: row.top + s(2), right: row.right - s(4), bottom: row.bottom - s(2) }, s(10), COL_ACCENT_SOFT, None);
+                    fill_round_rect(
+                        hdc,
+                        RECT { left: row.left + s(3), top: row.top + s(2), right: row.right - s(3), bottom: row.bottom - s(2) },
+                        s(12),
+                        COL_RUN_BG,
+                        None,
+                    );
                 } else if pos > 0 {
-                    // SwiftUI inset Divider aligned to leading text edge
-                    FillRect(hdc, &RECT { left: rc.left + s(29), top: row.top, right: rc.right - s(12), bottom: row.top + 1 }, row_div_br);
+                    FillRect(
+                        hdc,
+                        &RECT { left: rc.left + s(16), top: row.top, right: rc.right - s(16), bottom: row.top + 1 },
+                        row_div_br,
+                    );
                 }
 
-                let tgl_x = rc.right - s(12) - toggle_w;
-                let exec_x = tgl_x - s(6) - exec_w;
-                let pill_left = exec_x - s(5) - pill_w;
-                let text_l = rc.left + s(29);
-                let text_r = pill_left - s(6);
+                let tgl_x = rc.right - s(14) - toggle_w;
+                let exec_x = tgl_x - s(10) - exec_w;
+                let has_pill = !matches!(self.states[i], StepState::Idle);
+                let pill_left = exec_x - s(8) - pill_w;
+                let text_l = rc.left + s(16);
+                let text_r = if has_pill { pill_left - s(8) } else { exec_x - s(10) };
                 let mid_y = row.top + (row.bottom - row.top) / 2;
 
-                // Leading semantic state dot
-                let dot_col = match self.states[i] {
-                    StepState::Idle => if self.step_checked[i] { cat_dots[cat] } else { COL_GUIDE },
-                    StepState::Queued => COL_TEXT_MUTED,
-                    StepState::Running => COL_ACCENT,
-                    StepState::Done(StepOutcome::Success) => COL_GREEN,
-                    StepState::Done(StepOutcome::Skipped | StepOutcome::Warning) => COL_ORANGE,
-                    StepState::Done(StepOutcome::Failed) => COL_FAIL_FG,
-                };
-                fill_dot(hdc, rc.left + s(16), mid_y, s(7), dot_col);
-
-                // Two-line SwiftUI Form row label + secondary caption
+                // Clean two-line row label + quiet caption with clear vertical separation
                 draw_rect_text(
                     hdc,
                     STEP_META[i].label,
-                    RECT { left: text_l, top: row.top + s(4), right: text_r, bottom: mid_y + s(2) },
+                    RECT { left: text_l, top: row.top + s(6), right: text_r, bottom: mid_y + s(1) },
                     self.fonts.body_bold,
                     if self.step_checked[i] { COL_TEXT } else { COL_TEXT_SUB },
                     (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
@@ -2299,33 +2289,40 @@ impl AppState {
                 draw_rect_text(
                     hdc,
                     STEP_META[i].hint,
-                    RECT { left: text_l, top: mid_y + s(1), right: text_r, bottom: row.bottom - s(3) },
+                    RECT { left: text_l, top: mid_y + s(1), right: text_r, bottom: row.bottom - s(5) },
                     self.fonts.small,
                     COL_TEXT_MUTED,
                     (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
                 );
 
-                let (label, bg, fg) = match self.states[i] {
-                    StepState::Idle => ("待执行", COL_IDLE_BG, COL_IDLE_FG),
-                    StepState::Queued => ("排队中", COL_QUEUE_BG, COL_QUEUE_FG),
-                    StepState::Running => ("执行中", COL_RUN_BG, COL_RUN_FG),
-                    StepState::Done(StepOutcome::Success) => ("已完成", COL_OK_BG, COL_OK_FG),
-                    StepState::Done(StepOutcome::Skipped) => ("已跳过", COL_WARN_BG, COL_WARN_FG),
-                    StepState::Done(StepOutcome::Warning) => ("有提示", COL_WARN_BG, COL_WARN_FG),
-                    StepState::Done(StepOutcome::Failed) => ("失败", COL_FAIL_BG, COL_FAIL_FG),
+                // Only render status pill when queued/running/finished (zero Idle noise)
+                let pill_info = match self.states[i] {
+                    StepState::Idle => None,
+                    StepState::Queued => Some(("排队中", COL_QUEUE_BG, COL_QUEUE_FG)),
+                    StepState::Running => Some(("执行中", COL_RUN_BG, COL_RUN_FG)),
+                    StepState::Done(StepOutcome::Success) => Some(("已完成", COL_OK_BG, COL_OK_FG)),
+                    StepState::Done(StepOutcome::Skipped) => Some(("已跳过", COL_WARN_BG, COL_WARN_FG)),
+                    StepState::Done(StepOutcome::Warning) => Some(("有提示", COL_WARN_BG, COL_WARN_FG)),
+                    StepState::Done(StepOutcome::Failed) => Some(("失败", COL_FAIL_BG, COL_FAIL_FG)),
                 };
-                let pill_y = row.top + ((row.bottom - row.top) - pill_h) / 2;
-                let pill_rc = RECT { left: pill_left, top: pill_y, right: pill_left + pill_w, bottom: pill_y + pill_h };
-                fill_round_rect(hdc, pill_rc, pill_h, bg, None);
-                draw_rect_text(hdc, label, pill_rc, self.fonts.small_bold, fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
+                if let Some((label, bg, fg)) = pill_info {
+                    let pill_y = row.top + ((row.bottom - row.top) - pill_h) / 2;
+                    let pill_rc = RECT { left: pill_left, top: pill_y, right: pill_left + pill_w, bottom: pill_y + pill_h };
+                    fill_round_rect(hdc, pill_rc, pill_h, bg, None);
+                    draw_rect_text(hdc, label, pill_rc, self.fonts.small_bold, fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
+                }
 
                 if i == 11 {
                     let sub = self.layout.sub_row_rect;
-                    FillRect(hdc, &RECT { left: rc.left + s(29), top: sub.top, right: rc.right - s(12), bottom: sub.top + 1 }, row_div_br);
+                    FillRect(
+                        hdc,
+                        &RECT { left: rc.left + s(24), top: sub.top, right: rc.right - s(16), bottom: sub.top + 1 },
+                        row_div_br,
+                    );
                     draw_rect_text(
                         hdc,
-                        "↳ 包含 NVIDIA App（关闭则尝试卸载驱动包带入版本）",
-                        RECT { left: rc.left + s(29), top: sub.top, right: tgl_x - s(8), bottom: sub.bottom },
+                        "包含 NVIDIA App（关闭则卸载自带版本）",
+                        RECT { left: rc.left + s(24), top: sub.top, right: tgl_x - s(10), bottom: sub.bottom },
                         self.fonts.small,
                         if self.step_checked[11] { COL_TEXT_SUB } else { COL_TEXT_MUTED },
                         (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
@@ -2339,45 +2336,34 @@ impl AppState {
     unsafe fn paint_opt_summary(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
         let rc = self.layout.summary_card;
-        fill_round_rect(hdc, rc, s(18), COL_SURFACE, Some(COL_BORDER));
+        fill_round_rect(hdc, rc, s(20), COL_SURFACE, Some(COL_BORDER));
         let (ok, skip, issue) = self.summary_counts();
         let pending = STEP_COUNT.saturating_sub(ok + skip + issue);
 
-        draw_rect_text(
-            hdc,
-            "执行概览",
-            RECT { left: rc.left + s(16), top: rc.top + s(10), right: rc.right - s(16), bottom: rc.top + s(28) },
-            self.fonts.small_bold,
-            COL_TEXT_SUB,
-            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
-        );
-        draw_rect_text(
-            hdc,
-            "切换右侧开关可按需启用；点单行「执行」可单独运行",
-            RECT { left: rc.left + s(80), top: rc.top + s(10), right: rc.right - s(16), bottom: rc.top + s(28) },
-            self.fonts.small,
-            COL_TEXT_MUTED,
-            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-        );
-
-        let gap = s(10);
-        let tile_w = (rc.right - rc.left - s(32) - gap * 3) / 4;
-        let tile_y = rc.top + s(34);
-        let tile_h = (rc.bottom - tile_y - s(14)).max(s(48));
-        let tiles = [
-            ("待执行", pending, COL_IDLE_BG, COL_TEXT),
-            ("已完成", ok, COL_OK_BG, COL_OK_FG),
-            ("已跳过", skip, COL_WARN_BG, COL_WARN_FG),
-            ("需注意", issue, if issue > 0 { COL_FAIL_BG } else { COL_SURFACE_SOFT }, if issue > 0 { COL_FAIL_FG } else { COL_TEXT_MUTED }),
+        let cw = (rc.right - rc.left) / 4;
+        let div_br = CreateSolidBrush(COL_ROW_DIV);
+        let items = [
+            ("待执行", pending, COL_TEXT),
+            ("已完成", ok, if ok > 0 { COL_OK_FG } else { COL_TEXT_MUTED }),
+            ("已跳过", skip, if skip > 0 { COL_WARN_FG } else { COL_TEXT_MUTED }),
+            ("需注意", issue, if issue > 0 { COL_FAIL_FG } else { COL_TEXT_MUTED }),
         ];
-        for (idx, (lbl, val, bg, fg)) in tiles.iter().enumerate() {
-            let tx = rc.left + s(16) + idx as i32 * (tile_w + gap);
-            let tr = RECT { left: tx, top: tile_y, right: tx + tile_w, bottom: tile_y + tile_h };
-            fill_round_rect(hdc, tr, s(12), *bg, None);
+        let h = rc.bottom - rc.top;
+        let mid_y = rc.top + h * 46 / 100;
+        for (idx, (lbl, val, fg)) in items.iter().enumerate() {
+            let x0 = rc.left + idx as i32 * cw;
+            let x1 = if idx == 3 { rc.right } else { x0 + cw };
+            if idx > 0 {
+                FillRect(
+                    hdc,
+                    &RECT { left: x0, top: rc.top + s(22), right: x0 + 1, bottom: rc.bottom - s(22) },
+                    div_br,
+                );
+            }
             draw_rect_text(
                 hdc,
                 &val.to_string(),
-                RECT { left: tr.left, top: tr.top + s(6), right: tr.right, bottom: tr.top + tile_h * 58 / 100 },
+                RECT { left: x0, top: rc.top + s(14), right: x1, bottom: mid_y + s(12) },
                 self.fonts.metric,
                 *fg,
                 (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
@@ -2385,107 +2371,103 @@ impl AppState {
             draw_rect_text(
                 hdc,
                 lbl,
-                RECT { left: tr.left, top: tr.top + tile_h * 55 / 100, right: tr.right, bottom: tr.bottom - s(6) },
+                RECT { left: x0, top: mid_y + s(10), right: x1, bottom: rc.bottom - s(14) },
                 self.fonts.small,
-                COL_TEXT_SUB,
+                COL_TEXT_MUTED,
                 (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
             );
         }
+        let _ = DeleteObject(div_br);
     }
 
     unsafe fn paint_tools_page(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
-        let cp = s(18);
-        let hdr_h = s(34);
+        let cp = s(22);
 
-        // Top-left: BSOD Analyzer
+        // Top-left: BSOD Analyzer (flat hairline card, no shaded header or dots)
         let c1 = self.layout.tool_bsod_card;
-        draw_card_frame(hdc, c1, s(18), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER, COL_BORDER);
-        fill_dot(hdc, c1.left + cp + s(4), c1.top + hdr_h / 2, s(8), COL_TRAFFIC_RED);
+        fill_round_rect(hdc, c1, s(20), COL_SURFACE, Some(COL_BORDER));
         draw_rect_text(
             hdc,
-            "蓝屏分析（Minidump / 事件日志）",
-            RECT { left: c1.left + cp + s(15), top: c1.top, right: c1.right - cp, bottom: c1.top + hdr_h },
+            "蓝屏分析",
+            RECT { left: c1.left + cp, top: c1.top + s(18), right: c1.right - cp, bottom: c1.top + s(40) },
             self.fonts.section,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
         draw_rect_text(
             hdc,
-            "扫描 %SystemRoot%\\Minidump、MEMORY.DMP 与 BugCheck 1001 事件，输出常见停止代码排查建议。",
+            "扫描 Minidump、MEMORY.DMP 与 BugCheck 1001 事件，输出常见停止代码排查建议。",
             RECT { left: c1.left + cp, top: c1.top + s(48), right: c1.right - cp, bottom: c1.top + s(92) },
             self.fonts.body,
             COL_TEXT_SUB,
             (DT_LEFT | DT_WORDBREAK).0,
         );
-        let bs_rc = RECT { left: c1.left + cp, top: c1.top + s(100), right: c1.right - cp, bottom: c1.top + s(134) };
-        fill_round_rect(hdc, bs_rc, s(10), COL_ACCENT_SOFT, None);
+        let bs_rc = RECT { left: c1.left + cp, top: c1.top + s(102), right: c1.right - cp, bottom: c1.top + s(136) };
+        fill_round_rect(hdc, bs_rc, s(14), COL_BTN_SOFT, None);
         draw_rect_text(
             hdc,
             &self.bsod_status,
-            RECT { left: bs_rc.left + s(12), top: bs_rc.top, right: bs_rc.right - s(12), bottom: bs_rc.bottom },
-            self.fonts.small_bold,
-            COL_ACCENT,
+            RECT { left: bs_rc.left + s(14), top: bs_rc.top, right: bs_rc.right - s(14), bottom: bs_rc.bottom },
+            self.fonts.small,
+            COL_TEXT_SUB,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
 
         // Top-right: NVIDIA Recording Path Migration
         let c2 = self.layout.tool_rec_card;
-        draw_card_frame(hdc, c2, s(18), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER, COL_BORDER);
-        fill_dot(hdc, c2.left + cp + s(4), c2.top + hdr_h / 2, s(8), COL_NVIDIA_GREEN);
+        fill_round_rect(hdc, c2, s(20), COL_SURFACE, Some(COL_BORDER));
         draw_rect_text(
             hdc,
-            "NVIDIA App 视频录制路径迁移",
-            RECT { left: c2.left + cp + s(15), top: c2.top, right: c2.right - cp, bottom: c2.top + hdr_h },
+            "NVIDIA 录制路径迁移",
+            RECT { left: c2.left + cp, top: c2.top + s(18), right: c2.right - cp, bottom: c2.top + s(40) },
             self.fonts.section,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
         draw_rect_text(
             hdc,
-            &format!("当前路径：{}", self.rec_current_path),
-            RECT { left: c2.left + cp, top: c2.top + s(46), right: c2.right - cp, bottom: c2.top + s(70) },
+            &format!("当前：{}", self.rec_current_path),
+            RECT { left: c2.left + cp, top: c2.top + s(46), right: c2.right - cp, bottom: c2.top + s(66) },
             self.fonts.small,
-            COL_TEXT_SUB,
+            COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
-        // SwiftUI rounded TextField frame behind borderless edit_rec_target
         let rec_col_w = c2.right - c2.left;
-        let rec_edit_w = (rec_col_w - cp * 2 - s(84) - s(8)).max(s(160));
+        let rec_edit_w = (rec_col_w - cp * 2 - s(82) - s(8)).max(s(140));
         fill_round_rect(
             hdc,
-            RECT { left: c2.left + cp, top: c2.top + s(76), right: c2.left + cp + rec_edit_w, bottom: c2.top + s(104) },
-            s(10),
+            RECT { left: c2.left + cp, top: c2.top + s(74), right: c2.left + cp + rec_edit_w, bottom: c2.top + s(104) },
+            s(14),
             COL_SURFACE,
-            Some(COL_BTN_BORDER),
+            Some(COL_INPUT_BORDER),
         );
 
         // Bottom full-width: NPI Overlay toggle
         let c3 = self.layout.tool_npi_card;
-        draw_card_frame(hdc, c3, s(18), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER, COL_BORDER);
-        fill_dot(hdc, c3.left + cp + s(4), c3.top + hdr_h / 2, s(8), COL_NVIDIA_GREEN);
+        fill_round_rect(hdc, c3, s(20), COL_SURFACE, Some(COL_BORDER));
         draw_rect_text(
             hdc,
-            "NVIDIA 覆盖层按程序开关（nvidiaProfileInspector）",
-            RECT { left: c3.left + cp + s(15), top: c3.top, right: c3.right - cp, bottom: c3.top + hdr_h },
+            "NVIDIA 覆盖层按程序开关",
+            RECT { left: c3.left + cp, top: c3.top + s(18), right: c3.right - cp, bottom: c3.top + s(40) },
             self.fonts.section,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
 
         let (npi_txt, npi_bg, npi_fg) = if self.npi_ready {
-            ("已内置就绪 · 离线可用 · v3.0.2.1 · 合并写入 0x809D5F60", COL_OK_BG, COL_OK_FG)
+            ("已内置就绪 · 离线可用 · v3.0.2.1", COL_OK_BG, COL_OK_FG)
         } else {
-            ("未找到 NPI · 点击右侧按钮自动获取", COL_WARN_BG, COL_WARN_FG)
+            ("未找到 NPI · 点击右侧按钮获取", COL_WARN_BG, COL_WARN_FG)
         };
         let np_w = measure_text_w(hdc, npi_txt, self.fonts.small_bold) + s(24);
         let np_rc = RECT {
             left: c3.left + cp,
-            top: c3.top + s(44),
-            right: (c3.left + cp + np_w).min(c3.right - cp - s(200)),
-            bottom: c3.top + s(70),
+            top: c3.top + s(48),
+            right: (c3.left + cp + np_w).min(c3.right - cp - s(190)),
+            bottom: c3.top + s(76),
         };
-        fill_round_rect(hdc, np_rc, s(22), npi_bg, None);
+        fill_round_rect(hdc, np_rc, s(24), npi_bg, None);
         draw_rect_text(
             hdc,
             npi_txt,
@@ -2495,32 +2477,30 @@ impl AppState {
             (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
 
-        // SwiftUI rounded TextField frame behind borderless edit_npi_exe
         let npi_w = c3.right - c3.left;
-        let nedit_w = (npi_w - cp * 2 - s(108) - s(92) - s(16)).max(s(220));
+        let nedit_w = (npi_w - cp * 2 - s(104) - s(86) - s(16)).max(s(200));
         fill_round_rect(
             hdc,
-            RECT { left: c3.left + cp, top: c3.top + s(82), right: c3.left + cp + nedit_w, bottom: c3.top + s(110) },
-            s(10),
+            RECT { left: c3.left + cp, top: c3.top + s(90), right: c3.left + cp + nedit_w, bottom: c3.top + s(120) },
+            s(14),
             COL_SURFACE,
-            Some(COL_BTN_BORDER),
+            Some(COL_INPUT_BORDER),
         );
 
         draw_rect_text(
             hdc,
-            "已配置程序规则（点击列表项可快速回填到上方输入框）：",
-            RECT { left: c3.left + cp, top: c3.top + s(156), right: c3.right - cp, bottom: c3.top + s(174) },
+            "已配置程序规则（点击列表项回填到输入框）",
+            RECT { left: c3.left + cp, top: c3.top + s(176), right: c3.right - cp, bottom: c3.top + s(194) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
-        // SwiftUI rounded List frame behind borderless list_npi_rules
-        let nl_y = c3.top + s(178);
-        let nl_h = (c3.bottom - s(16) - nl_y).max(s(90));
+        let nl_y = c3.top + s(196);
+        let nl_h = (c3.bottom - s(18) - nl_y).max(s(80));
         fill_round_rect(
             hdc,
             RECT { left: c3.left + cp, top: nl_y, right: c3.right - cp, bottom: nl_y + nl_h },
-            s(12),
+            s(14),
             COL_SURFACE,
             Some(COL_BORDER),
         );
@@ -2528,125 +2508,150 @@ impl AppState {
 
     unsafe fn paint_apps_toolbar(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
-        // SwiftUI .pickerStyle(.segmented) track behind 全选 | 全不选
         let track = RECT {
             left: self.layout.main_x,
             top: self.layout.toolbar_y,
-            right: self.layout.main_x + s(132),
+            right: self.layout.main_x + s(126),
             bottom: self.layout.toolbar_y + self.layout.toolbar_h,
         };
         fill_round_rect(hdc, track, s(14), COL_SEG_TRACK, None);
-        let div_br = CreateSolidBrush(COL_SEG_DIV);
-        FillRect(
-            hdc,
-            &RECT {
-                left: self.layout.main_x + s(62),
-                top: self.layout.toolbar_y + s(7),
-                right: self.layout.main_x + s(62) + 1,
-                bottom: self.layout.toolbar_y + self.layout.toolbar_h - s(7),
-            },
-            div_br,
-        );
-        let _ = DeleteObject(div_br);
 
-        // SwiftUI Toggle leading label paired with trailing pill switch at main_x + s(246)
         draw_rect_text(
             hdc,
             "支持时静默安装",
             RECT {
-                left: self.layout.main_x + s(144),
+                left: self.layout.main_x + s(134),
                 top: self.layout.toolbar_y,
-                right: self.layout.main_x + s(240),
+                right: self.layout.main_x + s(234),
                 bottom: self.layout.toolbar_y + self.layout.toolbar_h,
             },
-            self.fonts.small_bold,
+            self.fonts.small,
             COL_TEXT_SUB,
             (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
         );
 
         let sel = self.selected_app_count();
         let inst = self.app_installed.iter().filter(|&&v| v).count();
-        let pill_txt = format!("已选 {sel} / {APP_COUNT} · 已装 {inst} 款");
-        let pw = measure_text_w(hdc, &pill_txt, self.fonts.small_bold) + s(20);
-        let prc = RECT {
-            left: self.layout.main_x + self.layout.main_w - pw,
-            top: self.layout.toolbar_y + s(3),
-            right: self.layout.main_x + self.layout.main_w,
-            bottom: self.layout.toolbar_y + self.layout.toolbar_h - s(3),
-        };
-        fill_round_rect(hdc, prc, s(22), if sel > 0 { COL_ACCENT_SOFT } else { COL_IDLE_BG }, None);
-        draw_rect_text(hdc, &pill_txt, prc, self.fonts.small_bold, if sel > 0 { COL_ACCENT } else { COL_TEXT_SUB }, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
+        let cnt_txt = format!("已选 {sel} / {APP_COUNT}  ·  已装 {inst}");
+        draw_rect_text(
+            hdc,
+            &cnt_txt,
+            RECT {
+                left: self.layout.main_x + s(280),
+                top: self.layout.toolbar_y,
+                right: self.layout.main_x + self.layout.main_w,
+                bottom: self.layout.toolbar_y + self.layout.toolbar_h,
+            },
+            self.fonts.small,
+            COL_TEXT_MUTED,
+            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
+        );
     }
 
     unsafe fn paint_apps_grid(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
-        let icon_sz = s(42);
+        let icon_sz = s(38);
+        let per_col = (APP_COUNT + 1) / 2;
+        let div_br = CreateSolidBrush(COL_ROW_DIV);
+
+        // Two calm pure-white grouped cards
+        for col in 0..2 {
+            fill_round_rect(hdc, self.layout.app_cols[col], s(20), COL_SURFACE, Some(COL_BORDER));
+        }
+
         for i in 0..APP_COUNT {
-            let rc = self.layout.app_cards[i];
+            let rc = self.layout.app_rows[i];
+            let row = i % per_col;
             let app = &APPS[i];
             let checked = self.app_checked[i];
-            fill_round_rect(hdc, rc, s(16), COL_SURFACE, Some(if checked { COL_ACCENT } else { COL_BORDER }));
+            let rh = rc.bottom - rc.top;
+
+            if checked {
+                let pad_top = if row == 0 { s(2) } else { s(1) };
+                let pad_bot = if row == per_col - 1 { s(2) } else { s(1) };
+                fill_round_rect(
+                    hdc,
+                    RECT { left: rc.left + s(3), top: rc.top + pad_top, right: rc.right - s(3), bottom: rc.bottom - pad_bot },
+                    s(12),
+                    COL_ROW_SELECTED,
+                    None,
+                );
+            }
+            if row > 0 {
+                FillRect(
+                    hdc,
+                    &RECT { left: rc.left + s(16), top: rc.top, right: rc.right - s(16), bottom: rc.top + 1 },
+                    div_br,
+                );
+            }
 
             let ix = rc.left + s(46);
-            let iy = rc.top + ((rc.bottom - rc.top) - icon_sz) / 2;
+            let iy = rc.top + (rh - icon_sz) / 2;
             draw_icon(hdc, self.app_icons[i], ix, iy, icon_sz);
 
-            let tx = ix + icon_sz + s(12);
-            let tr = rc.right - s(134);
-            let mid_y = rc.top + (rc.bottom - rc.top) / 2;
+            let tx = ix + icon_sz + s(14);
+            let tr = rc.right - s(128);
+            let mid_y = rc.top + rh / 2;
             draw_rect_text(
                 hdc,
                 app.name,
-                RECT { left: tx, top: rc.top + s(10), right: tr, bottom: mid_y + s(2) },
-                self.fonts.section,
+                RECT { left: tx, top: rc.top + s(12), right: tr, bottom: mid_y + s(2) },
+                self.fonts.body_bold,
                 COL_TEXT,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
             );
             if self.app_installed[i] {
-                let prc = RECT { left: tx, top: mid_y + s(3), right: (tx + s(50)).min(tr), bottom: mid_y + s(20) };
+                let prc = RECT { left: tx, top: mid_y + s(3), right: (tx + s(46)).min(tr), bottom: mid_y + s(20) };
                 fill_round_rect(hdc, prc, s(16), COL_OK_BG, None);
                 draw_rect_text(hdc, "已安装", prc, self.fonts.small_bold, COL_OK_FG, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
             } else {
                 draw_rect_text(
                     hdc,
                     app.tag,
-                    RECT { left: tx, top: mid_y + s(1), right: tr, bottom: rc.bottom - s(9) },
+                    RECT { left: tx, top: mid_y + s(2), right: tr, bottom: rc.bottom - s(10) },
                     self.fonts.small,
                     COL_TEXT_MUTED,
                     (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
                 );
             }
         }
+        let _ = DeleteObject(div_br);
     }
 
     unsafe fn paint_logs_page(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
         let rc = self.layout.log_card;
-        draw_card_frame(hdc, rc, s(18), self.layout.log_hdr_h, COL_LOG_HDR, COL_LOG_BG, COL_LOG_BORDER, COL_LOG_BORDER);
+        draw_card_frame(hdc, rc, s(20), self.layout.log_hdr_h, COL_LOG_HDR, COL_LOG_BG, COL_DIVIDER, COL_BORDER);
 
         let cy = rc.top + self.layout.log_hdr_h / 2;
-        let dot_d = s(10);
-        fill_dot(hdc, rc.left + s(18), cy, dot_d, COL_TRAFFIC_RED);
-        fill_dot(hdc, rc.left + s(34), cy, dot_d, COL_TRAFFIC_YELLOW);
-        fill_dot(hdc, rc.left + s(50), cy, dot_d, if self.running { COL_ACCENT_SHIMMER } else { COL_TRAFFIC_GREEN });
-
         let (lines, warns, errs) = logger::stats();
-        let meta = format!("诊断日志  ·  {lines} 行  /  {warns} 警告  /  {errs} 错误");
-        let meta_col = if errs > 0 { COL_LOG_RED } else if warns > 0 { COL_LOG_AMBER } else { COL_LOG_TEXT };
+        let dot_col = if self.running {
+            COL_ACCENT
+        } else if errs > 0 {
+            COL_FAIL_FG
+        } else if warns > 0 {
+            COL_ORANGE
+        } else {
+            COL_GREEN
+        };
+        fill_dot(hdc, rc.left + s(20), cy, s(6), dot_col);
+
+        let meta = format!("运行日志  ·  {lines} 行  /  {warns} 警告  /  {errs} 错误");
+        let meta_col = if errs > 0 { COL_FAIL_FG } else if warns > 0 { COL_WARN_FG } else { COL_TEXT_SUB };
         draw_rect_text(
             hdc,
             &meta,
-            RECT { left: rc.left + s(68), top: rc.top, right: rc.right - s(316), bottom: rc.top + self.layout.log_hdr_h },
+            RECT { left: rc.left + s(34), top: rc.top, right: rc.right - s(320), bottom: rc.top + self.layout.log_hdr_h },
             self.fonts.small_bold,
             meta_col,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
 
-        let log_path = format!("自动保存位置：{}", logger::current_log_path().display());
+        let log_path = format!("日志自动保存至：{}", logger::current_log_path().display());
         draw_rect_text(
             hdc,
             &log_path,
-            RECT { left: rc.left + s(4), top: rc.bottom + s(6), right: rc.right, bottom: rc.bottom + s(26) },
+            RECT { left: rc.left + s(4), top: rc.bottom + s(8), right: rc.right, bottom: rc.bottom + s(28) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
@@ -2656,9 +2661,19 @@ impl AppState {
     unsafe fn paint_activity_bar(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
         let rc = self.layout.activity_bar;
-        FillRect(hdc, &rc, self.brushes.surface);
-        let div_br = CreateSolidBrush(COL_BORDER);
-        FillRect(hdc, &RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + 1 }, div_br);
+        FillRect(hdc, &rc, self.brushes.bg);
+
+        let div_br = CreateSolidBrush(COL_DIVIDER);
+        FillRect(
+            hdc,
+            &RECT {
+                left: self.layout.main_x,
+                top: rc.top,
+                right: self.layout.main_x + self.layout.main_w,
+                bottom: rc.top + 1,
+            },
+            div_br,
+        );
         let _ = DeleteObject(div_br);
 
         let dot_col = if self.running {
@@ -2672,7 +2687,7 @@ impl AppState {
             }
         };
         let cy = (rc.top + rc.bottom) / 2;
-        fill_dot(hdc, rc.left + s(26), cy, s(8), dot_col);
+        fill_dot(hdc, self.layout.main_x + s(4), cy, s(6), dot_col);
 
         let text = if self.last_log_ts.is_empty() {
             self.last_log_text.clone()
@@ -2682,9 +2697,14 @@ impl AppState {
         draw_rect_text(
             hdc,
             &text,
-            RECT { left: rc.left + s(38), top: rc.top, right: rc.right - s(112), bottom: rc.bottom },
+            RECT {
+                left: self.layout.main_x + s(16),
+                top: rc.top,
+                right: self.layout.main_x + self.layout.main_w - s(84),
+                bottom: rc.bottom,
+            },
             self.fonts.small,
-            COL_TEXT_SUB,
+            COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
     }
@@ -2698,7 +2718,7 @@ impl AppState {
         let d = self.dpi;
         let s = |v: i32| sc(v, d);
 
-        // Sidebar navigation pills (with custom vector icons + counts)
+        // Sidebar navigation items — calm soft neutral active pill, zero badge clutter
         if (ID_NAV_OPT..=ID_NAV_LOGS).contains(&id) {
             let active = (id == ID_NAV_OPT && self.page == Page::Optimize)
                 || (id == ID_NAV_TOOLS && self.page == Page::Tools)
@@ -2706,61 +2726,46 @@ impl AppState {
                 || (id == ID_NAV_LOGS && self.page == Page::Logs);
             FillRect(dis.hDC, &rc, self.brushes.sidebar);
             if active {
-                fill_round_rect(dis.hDC, rc, s(14), COL_ACCENT, None);
+                fill_round_rect(dis.hDC, rc, s(14), COL_SIDEBAR_ACTIVE, None);
             } else if pressed {
-                fill_round_rect(dis.hDC, rc, s(14), COL_BTN_PRESS, None);
+                fill_round_rect(dis.hDC, rc, s(14), COL_BTN_SOFT_HOVER, None);
             } else if hovered {
                 fill_round_rect(dis.hDC, rc, s(14), COL_SIDEBAR_HOVER, None);
             }
-            let fg = if active { COL_SURFACE } else { COL_TEXT };
-            let icon_fg = if active { COL_SURFACE } else { COL_ACCENT };
-            draw_nav_vector_icon(dis.hDC, id, rc.left + s(19), (rc.top + rc.bottom) / 2, d, icon_fg);
+            let fg = if active { COL_TEXT } else { COL_TEXT_SUB };
+            let icon_fg = if active { COL_INK } else { COL_TEXT_MUTED };
+            draw_nav_vector_icon(dis.hDC, id, rc.left + s(18), (rc.top + rc.bottom) / 2, d, icon_fg);
 
             let label = get_text(dis.hwndItem);
             draw_rect_text(
                 dis.hDC,
                 &label,
-                RECT { left: rc.left + s(38), top: rc.top, right: rc.right - s(42), bottom: rc.bottom },
+                RECT { left: rc.left + s(36), top: rc.top, right: rc.right - s(24), bottom: rc.bottom },
                 if active { self.fonts.body_bold } else { self.fonts.body },
                 fg,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
             );
 
-            let (lines, warns, errs) = logger::stats();
-            let badge_txt = match id {
-                ID_NAV_OPT => format!("{STEP_COUNT}"),
-                ID_NAV_TOOLS => "3".to_string(),
-                ID_NAV_APPS => format!("{APP_COUNT}"),
-                _ => {
-                    if errs > 0 { format!("{errs}错") }
-                    else if warns > 0 { format!("{warns}警") }
-                    else { format!("{lines}") }
+            // Quiet status dot on Logs nav ONLY when warnings or errors exist
+            if id == ID_NAV_LOGS {
+                let (_lines, warns, errs) = logger::stats();
+                if errs > 0 || warns > 0 {
+                    fill_dot(
+                        dis.hDC,
+                        rc.right - s(14),
+                        (rc.top + rc.bottom) / 2,
+                        s(6),
+                        if errs > 0 { COL_FAIL_FG } else { COL_ORANGE },
+                    );
                 }
-            };
-            let badge_col = if active {
-                COL_SURFACE
-            } else if id == ID_NAV_LOGS && errs > 0 {
-                COL_FAIL_FG
-            } else if id == ID_NAV_LOGS && warns > 0 {
-                COL_WARN_FG
-            } else {
-                COL_TEXT_MUTED
-            };
-            draw_rect_text(
-                dis.hDC,
-                &badge_txt,
-                RECT { left: rc.right - s(44), top: rc.top, right: rc.right - s(10), bottom: rc.bottom },
-                self.fonts.small_bold,
-                badge_col,
-                (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
-            );
+            }
             return;
         }
 
-        // Apple pill toggle switches (optimization steps, nvidia_app, app silent)
+        // Minimalist pill toggle switches
         if (ID_CHECK_BASE..ID_CHECK_BASE + STEP_COUNT as i32).contains(&id) {
             let idx = (id - ID_CHECK_BASE) as usize;
-            let row_bg = if self.states[idx] == StepState::Running { COL_ACCENT_SOFT } else { COL_SURFACE };
+            let row_bg = if self.states[idx] == StepState::Running { COL_RUN_BG } else { COL_SURFACE };
             let br = CreateSolidBrush(row_bg);
             FillRect(dis.hDC, &rc, br);
             let _ = DeleteObject(br);
@@ -2778,7 +2783,7 @@ impl AppState {
             return;
         }
 
-        // Labeled mini toggle switches inside Page 1 Recording Migration card
+        // Labeled toggle switches inside Page 1 Recording Migration card
         if id == ID_REC_MOVE || id == ID_REC_TEMP {
             let on = if id == ID_REC_MOVE { self.rec_move_checked } else { self.rec_temp_checked };
             FillRect(dis.hDC, &rc, self.brushes.surface);
@@ -2795,112 +2800,131 @@ impl AppState {
             return;
         }
 
-        // Circular Apple checkmarks inside Page 2 App Store cards
+        // Circular checkmarks inside Page 2 grouped App list rows
         if (ID_APP_CHECK_BASE..ID_APP_CHECK_BASE + APP_COUNT as i32).contains(&id) {
             let idx = (id - ID_APP_CHECK_BASE) as usize;
-            FillRect(dis.hDC, &rc, self.brushes.surface);
+            let row_bg = if self.app_checked[idx] { COL_ROW_SELECTED } else { COL_SURFACE };
+            let br = CreateSolidBrush(row_bg);
+            FillRect(dis.hDC, &rc, br);
+            let _ = DeleteObject(br);
             draw_circle_check(dis.hDC, rc, self.app_checked[idx], disabled, hovered, d);
             return;
         }
 
-        // Standard / Prominent / Soft-Blue / Destructive / Segmented / Dark-Terminal buttons
-        let is_log_btn = id == ID_LOG_COPY || id == ID_LOG_EXPORT || id == ID_LOG_DIR || id == ID_LOG_CLEAR;
-        let is_primary = id == ID_ONE_CLICK || id == ID_BSOD_SCAN || id == ID_REC_APPLY;
-        let is_app_install = (ID_APP_INSTALL_BASE..ID_APP_INSTALL_BASE + APP_COUNT as i32).contains(&id);
-        let is_soft_blue = is_app_install || id == ID_NPI_WHITELIST || id == ID_OPEN_LOGS;
-        let is_danger = id == ID_NPI_DISABLE;
+        // Segmented control items
         let is_seg = id == ID_SELECT_ALL
             || id == ID_SELECT_NONE
             || id == ID_SELECT_SYSTEM
             || id == ID_APP_ALL
             || id == ID_APP_NONE;
-        let is_on_bg = id == ID_ONE_CLICK;
-
         if is_seg {
             let seg_br = CreateSolidBrush(COL_SEG_TRACK);
             FillRect(dis.hDC, &rc, seg_br);
             let _ = DeleteObject(seg_br);
-            let (bg, border, fg) = if disabled {
-                (COL_SEG_TRACK, None, COL_BTN_DISABLED_TEXT)
+            let (bg, fg) = if disabled {
+                (COL_SEG_TRACK, COL_BTN_DISABLED_TEXT)
             } else if pressed {
-                (COL_BTN_HOVER, Some(COL_BTN_BORDER), COL_TEXT)
+                (COL_BTN_SOFT_HOVER, COL_TEXT)
             } else if hovered {
-                (COL_SURFACE, Some(COL_SIDEBAR_DIV), COL_TEXT)
+                (COL_SURFACE, COL_TEXT)
             } else {
-                (COL_SEG_TRACK, None, COL_TEXT)
+                (COL_SEG_TRACK, COL_TEXT_SUB)
             };
             if hovered || pressed {
-                fill_round_rect(dis.hDC, rc, s(10), bg, border);
+                fill_round_rect(dis.hDC, rc, s(10), bg, None);
             }
             let label = get_text(dis.hwndItem);
             draw_rect_text(dis.hDC, &label, rc, self.fonts.small_bold, fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
             return;
         }
 
-        let bg_brush = if is_log_btn {
-            self.brushes.log_hdr
-        } else if is_on_bg {
-            self.brushes.bg
-        } else {
-            self.brushes.surface
-        };
-        FillRect(dis.hDC, &rc, bg_brush);
+        let is_log_btn = id == ID_LOG_COPY || id == ID_LOG_EXPORT || id == ID_LOG_DIR || id == ID_LOG_CLEAR;
+        let is_primary = id == ID_ONE_CLICK || id == ID_BSOD_SCAN || id == ID_REC_APPLY;
+        let is_exec = (ID_EXEC_BASE..ID_EXEC_BASE + STEP_COUNT as i32).contains(&id);
+        let is_app_install = (ID_APP_INSTALL_BASE..ID_APP_INSTALL_BASE + APP_COUNT as i32).contains(&id);
+        let is_app_site = (ID_APP_SITE_BASE..ID_APP_SITE_BASE + APP_COUNT as i32).contains(&id);
+        let is_soft_blue = id == ID_NPI_WHITELIST;
+        let is_danger = id == ID_NPI_DISABLE;
+        let is_ghost = is_app_site || id == ID_OPEN_LOGS;
 
-        let is_standard_bordered = !is_log_btn && !is_primary && !is_danger && !is_soft_blue;
-        let (bg, border, fg, font, radius) = if is_log_btn {
-            if disabled {
-                (COL_LOG_HDR, Some(COL_LOG_BORDER), COL_LOG_TIME, self.fonts.small_bold, s(10))
-            } else if pressed {
-                (COL_LOG_BTN_PRESS, Some(COL_LOG_BTN_BORDER), COL_SURFACE, self.fonts.small_bold, s(10))
-            } else if hovered {
-                (COL_LOG_BTN_HOVER, Some(COL_LOG_BTN_BORDER), COL_SURFACE, self.fonts.small_bold, s(10))
-            } else {
-                (COL_LOG_BTN_BG, Some(COL_LOG_BTN_BORDER), COL_LOG_TEXT, self.fonts.small_bold, s(10))
-            }
-        } else if is_primary {
+        // Paint exact parent background behind button so rounded corners have zero seam
+        let bg_col = if is_log_btn {
+            COL_LOG_HDR
+        } else if id == ID_ONE_CLICK || id == ID_OPEN_LOGS {
+            COL_BG
+        } else if is_exec {
+            let idx = (id - ID_EXEC_BASE) as usize;
+            if self.states[idx] == StepState::Running { COL_RUN_BG } else { COL_SURFACE }
+        } else if is_app_install {
+            let idx = (id - ID_APP_INSTALL_BASE) as usize;
+            if self.app_checked[idx] { COL_ROW_SELECTED } else { COL_SURFACE }
+        } else if is_app_site {
+            let idx = (id - ID_APP_SITE_BASE) as usize;
+            if self.app_checked[idx] { COL_ROW_SELECTED } else { COL_SURFACE }
+        } else {
+            COL_SURFACE
+        };
+        let bg_br = CreateSolidBrush(bg_col);
+        FillRect(dis.hDC, &rc, bg_br);
+        let _ = DeleteObject(bg_br);
+
+        let h = rc.bottom - rc.top;
+        let (bg, fg, font, radius) = if is_primary {
             let f = if id == ID_ONE_CLICK { self.fonts.cta } else { self.fonts.small_bold };
-            let r = if id == ID_ONE_CLICK { s(18) } else { s(14) };
+            let r = if id == ID_ONE_CLICK { s(16) } else { s(14) };
             if disabled {
-                (COL_ACCENT_DISABLED, None, COL_SURFACE, f, r)
+                (COL_INK_DISABLED, COL_SURFACE, f, r)
             } else if pressed {
-                (COL_ACCENT_PRESS, None, COL_SURFACE, f, r)
+                (COL_INK_PRESS, COL_SURFACE, f, r)
             } else if hovered {
-                (COL_ACCENT_HOVER, None, COL_SURFACE, f, r)
+                (COL_INK_HOVER, COL_SURFACE, f, r)
             } else {
-                (COL_ACCENT, None, COL_SURFACE, f, r)
+                (COL_INK, COL_SURFACE, f, r)
             }
         } else if is_danger && !disabled {
             let b = if pressed || hovered { COL_DANGER_HOVER } else { COL_DANGER_BG };
-            (b, Some(COL_DANGER_BORDER), COL_DANGER_FG, self.fonts.small_bold, s(14))
+            (b, COL_DANGER_FG, self.fonts.small_bold, s(14))
         } else if is_soft_blue && !disabled {
             let b = if pressed || hovered { COL_ACCENT_SOFT_HOVER } else { COL_ACCENT_SOFT };
-            // App Store capsule pill for Install & soft-blue action buttons
-            let r = if is_app_install || id == ID_OPEN_LOGS { (rc.bottom - rc.top).max(s(14)) } else { s(14) };
-            (b, None, COL_ACCENT, self.fonts.small_bold, r)
-        } else if disabled {
-            let r = if is_app_install { (rc.bottom - rc.top).max(s(14)) } else { s(12) };
-            (COL_IDLE_BG, Some(COL_DIVIDER), COL_BTN_DISABLED_TEXT, self.fonts.small_bold, r)
-        } else if pressed {
-            (COL_BTN_PRESS, Some(COL_BTN_BORDER_HOVER), COL_TEXT, self.fonts.small_bold, s(12))
-        } else if hovered {
-            (COL_BTN_HOVER, Some(COL_BTN_BORDER_HOVER), COL_TEXT, self.fonts.small_bold, s(12))
+            (b, COL_RUN_FG, self.fonts.small_bold, s(14))
+        } else if is_ghost {
+            let r = s(12);
+            if disabled {
+                (bg_col, COL_BTN_DISABLED_TEXT, self.fonts.small, r)
+            } else if pressed {
+                (COL_BTN_SOFT_PRESS, COL_TEXT, self.fonts.small, r)
+            } else if hovered {
+                (COL_BTN_SOFT, COL_TEXT, self.fonts.small, r)
+            } else {
+                (bg_col, COL_TEXT_MUTED, self.fonts.small, r)
+            }
+        } else if is_exec || is_app_install {
+            let r = h.max(s(14));
+            if disabled {
+                (COL_BTN_SOFT, COL_BTN_DISABLED_TEXT, self.fonts.small_bold, r)
+            } else if pressed {
+                (COL_BTN_SOFT_PRESS, COL_TEXT, self.fonts.small_bold, r)
+            } else if hovered {
+                (COL_INK, COL_SURFACE, self.fonts.small_bold, r)
+            } else {
+                (COL_BTN_SOFT, COL_TEXT, self.fonts.small_bold, r)
+            }
         } else {
-            (COL_BTN_BG, Some(COL_BTN_BORDER), COL_TEXT, self.fonts.small_bold, s(12))
+            // Flat borderless soft-neutral secondary button
+            let r = s(14);
+            if disabled {
+                (COL_BTN_SOFT, COL_BTN_DISABLED_TEXT, self.fonts.small_bold, r)
+            } else if pressed {
+                (COL_BTN_SOFT_PRESS, COL_TEXT, self.fonts.small_bold, r)
+            } else if hovered {
+                (COL_BTN_SOFT_HOVER, COL_TEXT, self.fonts.small_bold, r)
+            } else {
+                (COL_BTN_SOFT, COL_TEXT_SUB, self.fonts.small_bold, r)
+            }
         };
 
-        fill_round_rect(dis.hDC, rc, radius, bg, border);
-        // Subtle tactile SwiftUI .bordered bottom edge line
-        if is_standard_bordered && !disabled && !pressed {
-            let inset = (radius / 2).max(s(4));
-            if rc.right - rc.left > inset * 2 {
-                let edge_br = CreateSolidBrush(COL_BTN_BOTTOM_EDGE);
-                FillRect(
-                    dis.hDC,
-                    &RECT { left: rc.left + inset, top: rc.bottom - 1, right: rc.right - inset, bottom: rc.bottom },
-                    edge_br,
-                );
-                let _ = DeleteObject(edge_br);
-            }
+        if bg != bg_col {
+            fill_round_rect(dis.hDC, rc, radius, bg, None);
         }
         let label = get_text(dis.hwndItem);
         draw_rect_text(dis.hDC, &label, rc, font, fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
@@ -3168,14 +3192,14 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 for i in 0..APP_COUNT {
                     app_checks[i] = btn("", ID_APP_CHECK_BASE + i as i32, fonts.body);
                     app_install_btns[i] = btn("安装", ID_APP_INSTALL_BASE + i as i32, fonts.small_bold);
-                    app_site_btns[i] = btn("官网", ID_APP_SITE_BASE + i as i32, fonts.small_bold);
+                    app_site_btns[i] = btn("官网", ID_APP_SITE_BASE + i as i32, fonts.small);
                 }
 
                 // Page 3: Logs
-                let btn_copy = btn("复制日志", ID_LOG_COPY, fonts.small_bold);
-                let btn_export = btn("导出文件", ID_LOG_EXPORT, fonts.small_bold);
+                let btn_copy = btn("复制", ID_LOG_COPY, fonts.small_bold);
+                let btn_export = btn("导出", ID_LOG_EXPORT, fonts.small_bold);
                 let btn_log_dir = btn("打开目录", ID_LOG_DIR, fonts.small_bold);
-                let btn_clear = btn("清空视图", ID_LOG_CLEAR, fonts.small_bold);
+                let btn_clear = btn("清空", ID_LOG_CLEAR, fonts.small_bold);
                 let log_class = if rich_ok { w!("RICHEDIT50W") } else { w!("EDIT") };
                 let log = create_control(
                     log_class,
@@ -3404,7 +3428,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
-            WM_CTLCOLORSTATIC => {
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                 let hdc = HDC(wparam.0 as *mut _);
                 let ctrl = HWND(lparam.0 as *mut _);
                 let ret = APP.with(|cell| {
