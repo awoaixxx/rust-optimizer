@@ -11,9 +11,9 @@ pub mod payload {
 
 pub type Log<'a> = &'a dyn Fn(String);
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn run_capture(program: &str, args: &[&str]) -> (bool, String) {
+pub(crate) fn run_capture(program: &str, args: &[&str]) -> (bool, String) {
     use std::os::windows::process::CommandExt;
     let out = Command::new(program)
         .args(args)
@@ -37,7 +37,7 @@ fn run_capture(program: &str, args: &[&str]) -> (bool, String) {
 }
 
 /// Run a PowerShell script, return (success, combined output).
-fn ps(script: &str) -> (bool, String) {
+pub(crate) fn ps(script: &str) -> (bool, String) {
     let full = format!(
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Continue'; {script}"
     );
@@ -64,7 +64,7 @@ fn log_ps(log: Log, script: &str) -> bool {
     ok
 }
 
-fn temp_dir() -> PathBuf {
+pub(crate) fn temp_dir() -> PathBuf {
     let d = std::env::temp_dir().join("rust-optimizer");
     let _ = std::fs::create_dir_all(&d);
     d
@@ -82,7 +82,7 @@ fn write_payload(name: &str, bytes: &[u8]) -> Option<PathBuf> {
 }
 
 /// Unpack a directory-tree payload (see build.rs pack_tree) under temp/<name>.
-fn write_tree(name: &str, bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn write_tree(name: &str, bytes: &[u8]) -> Option<PathBuf> {
     if bytes.is_empty() {
         return None;
     }
@@ -116,12 +116,20 @@ fn write_tree(name: &str, bytes: &[u8]) -> Option<PathBuf> {
 }
 
 /// Download with the curl.exe bundled with Windows 10/11.
+pub(crate) fn download_url(log: Log, url: &str, dest: &Path, referer: Option<&str>) -> bool {
+    download(log, url, dest, referer)
+}
+
 fn download(log: Log, url: &str, dest: &Path, referer: Option<&str>) -> bool {
     log(format!("  下载: {url}"));
     let dest_s = dest.to_string_lossy().into_owned();
     let mut args: Vec<&str> = vec![
         "-L",
         "--fail",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "600",
         "--retry",
         "2",
         "-A",

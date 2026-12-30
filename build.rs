@@ -1,15 +1,14 @@
 use embed_manifest::{embed_manifest, new_manifest};
 use std::path::{Path, PathBuf};
 
-/// Payloads are zstd-compressed (level 19) at build time and embedded via
-/// include_bytes!; at runtime they are decompressed into the temp dir.
+/// Payloads are zstd-compressed (level 22, max ultra) at build time and embedded
+/// via include_bytes!; at runtime they are decompressed into the temp dir.
 /// Most installers are already internally compressed, so this only shaves a
 /// few percent — the real size cuts are the DirectX / .NET 3.5 subsets
-/// prepared by scripts/download-payload.ps1 (see README).
+/// prepared by scripts/download-payload.ps1 plus stripping NPI debug symbols.
 ///
 /// Single-file payloads: (static name, path). VC++ installers are downloaded
-/// by CI into payload/ (not committed); WinRAR is the exact file sry
-/// supplied, committed under payloads/.
+/// by CI into payload/ (not committed); WinRAR and app icons are committed.
 const FILES: &[(&str, &str)] = &[
     ("VC2005_X86", "payload/vc2005_x86.exe"),
     ("VC2005_X64", "payload/vc2005_x64.exe"),
@@ -24,15 +23,18 @@ const FILES: &[(&str, &str)] = &[
     ("VC14_X86", "payload/vc14_x86.exe"),
     ("VC14_X64", "payload/vc14_x64.exe"),
     ("WINRAR_X64", "payloads/WinRAR_6.02_Setup.exe"),
+    ("APP_ICONS", "assets/app_icons.bin"),
 ];
 
-/// Directory-tree payloads prepared by CI: (static name, dir).
+/// Directory-tree payloads: (static name, dir).
 /// directx: Jun2010 subset extracted from the official redist.
 /// dotnet35: x86+x64 chain extracted from the official dotnetfx35.exe
 /// (ia64 and Vista-era MSU updates dropped).
+/// npi: nvidiaProfileInspector v3.0.2.1 runtime files (debug .pdb dropped).
 const TREES: &[(&str, &str)] = &[
     ("DIRECTX_TREE", "payload-tree/directx"),
     ("DOTNET35_TREE", "payload-tree/dotnet35"),
+    ("NPI_TREE", "payloads/npi"),
 ];
 
 fn collect_tree(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
@@ -71,7 +73,7 @@ fn compress(name: &str, raw: Vec<u8>, out_dir: &Path) -> String {
         println!("cargo:warning=payload {name}: MISSING (empty)");
         return format!("pub static {name}: &[u8] = &[];\n");
     }
-    let packed = zstd::bulk::compress(&raw, 19).expect("zstd compress payload");
+    let packed = zstd::bulk::compress(&raw, 22).expect("zstd compress payload");
     println!(
         "cargo:warning=payload {name}: {} -> {} bytes ({:.1}%)",
         raw.len(),
