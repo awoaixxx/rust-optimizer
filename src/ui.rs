@@ -224,6 +224,7 @@ static EVENT_TX: OnceLock<Sender<UiEvent>> = OnceLock::new();
 static EVENT_RX: OnceLock<Mutex<Receiver<UiEvent>>> = OnceLock::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy)]
 struct Fonts {
     title: HFONT,
     section: HFONT,
@@ -492,6 +493,18 @@ unsafe fn set_text(hwnd: HWND, text: &str) {
     let _ = SetWindowTextW(hwnd, PCWSTR(w.as_ptr()));
 }
 
+unsafe fn set_text_if_changed(hwnd: HWND, text: &str) {
+    if get_text(hwnd) != text {
+        set_text(hwnd, text);
+    }
+}
+
+unsafe fn set_enabled_if_changed(hwnd: HWND, enabled: bool) {
+    if IsWindowEnabled(hwnd).as_bool() != enabled {
+        let _ = EnableWindow(hwnd, enabled);
+    }
+}
+
 unsafe fn get_text(hwnd: HWND) -> String {
     let len = GetWindowTextLengthW(hwnd);
     if len <= 0 {
@@ -551,6 +564,9 @@ unsafe fn draw_icon(hdc: HDC, hbmp: HBITMAP, x: i32, y: i32, size: i32) {
         return;
     }
     let mem = CreateCompatibleDC(hdc);
+    if mem.is_invalid() {
+        return;
+    }
     let old = SelectObject(mem, hbmp);
     let bf = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
@@ -899,64 +915,362 @@ unsafe fn rich_append(hwnd: HWND, text: &str, color: COLORREF, bold: bool) {
 
 // ---------------------------------------------------------------- AppState methods
 
-impl AppState {
-    fn append_log(&mut self, line: &str) {
-        let (ts, level) = logger::record_ui_line(line);
-        let full = format!("[{ts}] {line}\r\n");
-        let (col, bold) = match level {
-            Level::Step => (COL_LOG_BLUE, true),
-            Level::Ok => (COL_LOG_GREEN, line.starts_with('✔')),
-            Level::Err => (COL_LOG_RED, line.starts_with('✘')),
-            Level::Warn => (COL_LOG_AMBER, line.starts_with('▲')),
-            Level::Skip => (COL_LOG_AMBER, line.starts_with('⊘')),
-            Level::Cmd | Level::Info => (COL_LOG_TEXT, false),
-        };
-        unsafe {
-            if self.rich_edit {
-                rich_append(self.log, &format!("[{ts}] "), COL_LOG_TIME, false);
-                rich_append(self.log, &format!("{line}\r\n"), col, bold);
-            } else {
-                let len = GetWindowTextLengthW(self.log);
-                SendMessageW(self.log, EM_SETSEL, WPARAM(len as usize), LPARAM(len as isize));
-                let w = wide(&full);
-                SendMessageW(self.log, EM_REPLACESEL, WPARAM(0), LPARAM(w.as_ptr() as isize));
+#[derive(Clone, Copy)]
+struct LogTarget {
+    hwnd: HWND,
+    log: HWND,
+    rich_edit: bool,
+    hdr_rc: RECT,
+}
+
+#[derive(Clone, Copy)]
+struct UiHandles {
+    hwnd: HWND,
+    nav_btns: [HWND; 3],
+    checks: [HWND; STEP_COUNT],
+    exec_btns: [HWND; STEP_COUNT],
+    nvidia_app: HWND,
+    btn_all: HWND,
+    btn_none: HWND,
+    btn_sys: HWND,
+    btn_bsod_scan: HWND,
+    btn_bsod_open: HWND,
+    edit_rec_target: HWND,
+    btn_rec_browse: HWND,
+    chk_rec_move: HWND,
+    chk_rec_temp: HWND,
+    btn_rec_apply: HWND,
+    btn_rec_refresh: HWND,
+    btn_npi_dl: HWND,
+    btn_npi_open: HWND,
+    edit_npi_exe: HWND,
+    btn_npi_browse: HWND,
+    btn_npi_scan: HWND,
+    btn_npi_disable: HWND,
+    btn_npi_whitelist: HWND,
+    btn_npi_default: HWND,
+    list_npi_rules: HWND,
+    app_checks: [HWND; APP_COUNT],
+    app_install_btns: [HWND; APP_COUNT],
+    app_site_btns: [HWND; APP_COUNT],
+    btn_app_all: HWND,
+    btn_app_none: HWND,
+    chk_app_silent: HWND,
+    btn_cta: HWND,
+    btn_copy: HWND,
+    btn_export: HWND,
+    btn_log_dir: HWND,
+    btn_clear: HWND,
+    log: HWND,
+}
+
+#[derive(Clone, Copy)]
+struct RefreshSnapshot {
+    handles: UiHandles,
+    page: Page,
+    running: bool,
+    npi_ready: bool,
+    job_done: usize,
+    job_total: usize,
+}
+
+unsafe fn append_log_detached(t: LogTarget, line: &str) {
+    let (ts, level) = logger::record_ui_line(line);
+    let full = format!("[{ts}] {line}\r\n");
+    let (col, bold) = match level {
+        Level::Step => (COL_LOG_BLUE, true),
+        Level::Ok => (COL_LOG_GREEN, line.starts_with('✔')),
+        Level::Err => (COL_LOG_RED, line.starts_with('✘')),
+        Level::Warn => (COL_LOG_AMBER, line.starts_with('▲')),
+        Level::Skip => (COL_LOG_AMBER, line.starts_with('⊘')),
+        Level::Cmd | Level::Info => (COL_LOG_TEXT, false),
+    };
+    if t.rich_edit {
+        rich_append(t.log, &format!("[{ts}] "), COL_LOG_TIME, false);
+        rich_append(t.log, &format!("{line}\r\n"), col, bold);
+    } else {
+        let len = GetWindowTextLengthW(t.log);
+        SendMessageW(t.log, EM_SETSEL, WPARAM(len as usize), LPARAM(len as isize));
+        let w = wide(&full);
+        SendMessageW(t.log, EM_REPLACESEL, WPARAM(0), LPARAM(w.as_ptr() as isize));
+    }
+    SendMessageW(t.log, WM_VSCROLL, WPARAM(SB_BOTTOM.0 as usize), LPARAM(0));
+    let _ = InvalidateRect(t.hwnd, Some(&t.hdr_rc), false);
+}
+
+unsafe fn clear_log_detached(t: LogTarget) {
+    logger::reset_ui_counters();
+    let _ = SetWindowTextW(t.log, w!(""));
+    if t.rich_edit {
+        SendMessageW(t.log, EM_SETBKGNDCOLOR, WPARAM(0), LPARAM(COL_LOG_BG.0 as isize));
+    }
+    append_log_detached(t, "界面日志已清空（完整会话记录仍保留在磁盘日志文件中，可点「目录」查看）。");
+}
+
+unsafe fn reload_npi_rules_detached(list_hwnd: HWND, rules: &[(String, OverlayMode)]) {
+    SendMessageW(list_hwnd, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
+    for (exe, mode) in rules {
+        let row = wide(&format!("{exe}  —  {}", mode.label()));
+        SendMessageW(list_hwnd, LB_ADDSTRING, WPARAM(0), LPARAM(row.as_ptr() as isize));
+    }
+}
+
+unsafe fn apply_page_visibility_detached(page: Page, h: &UiHandles) {
+    let p0 = page == Page::Optimize;
+    let p1 = page == Page::Tools;
+    let p2 = page == Page::Apps;
+    // Page 0
+    show_hwnd(h.btn_all, p0);
+    show_hwnd(h.btn_none, p0);
+    show_hwnd(h.btn_sys, p0);
+    show_hwnd(h.nvidia_app, p0);
+    for i in 0..STEP_COUNT {
+        show_hwnd(h.checks[i], p0);
+        show_hwnd(h.exec_btns[i], p0);
+    }
+
+    // Page 1
+    for ctrl in [
+        h.btn_bsod_scan,
+        h.btn_bsod_open,
+        h.edit_rec_target,
+        h.btn_rec_browse,
+        h.chk_rec_move,
+        h.chk_rec_temp,
+        h.btn_rec_apply,
+        h.btn_rec_refresh,
+        h.btn_npi_dl,
+        h.btn_npi_open,
+        h.edit_npi_exe,
+        h.btn_npi_browse,
+        h.btn_npi_scan,
+        h.btn_npi_disable,
+        h.btn_npi_whitelist,
+        h.btn_npi_default,
+        h.list_npi_rules,
+    ] {
+        show_hwnd(ctrl, p1);
+    }
+
+    // Page 2
+    show_hwnd(h.btn_app_all, p2);
+    show_hwnd(h.btn_app_none, p2);
+    show_hwnd(h.chk_app_silent, p2);
+    for i in 0..APP_COUNT {
+        show_hwnd(h.app_checks[i], p2);
+        show_hwnd(h.app_install_btns[i], p2);
+        show_hwnd(h.app_site_btns[i], p2);
+    }
+}
+
+unsafe fn apply_refresh_detached(s: &RefreshSnapshot) {
+    let h = &s.handles;
+    let busy = s.running;
+
+    // Page 0
+    for i in 0..STEP_COUNT {
+        set_enabled_if_changed(h.checks[i], !busy);
+        set_enabled_if_changed(h.exec_btns[i], !busy);
+    }
+    set_enabled_if_changed(h.nvidia_app, !busy && is_checked(h.checks[11]));
+    set_enabled_if_changed(h.btn_all, !busy);
+    set_enabled_if_changed(h.btn_none, !busy);
+    set_enabled_if_changed(h.btn_sys, !busy);
+
+    // Page 1
+    set_enabled_if_changed(h.btn_bsod_scan, !busy);
+    set_enabled_if_changed(h.btn_rec_apply, !busy);
+    set_enabled_if_changed(h.btn_rec_browse, !busy);
+    set_enabled_if_changed(h.btn_rec_refresh, !busy);
+    set_enabled_if_changed(h.btn_npi_dl, !busy);
+    set_enabled_if_changed(h.btn_npi_open, s.npi_ready);
+    set_enabled_if_changed(h.btn_npi_browse, !busy);
+    set_enabled_if_changed(h.btn_npi_scan, !busy);
+    set_enabled_if_changed(h.btn_npi_disable, !busy);
+    set_enabled_if_changed(h.btn_npi_whitelist, !busy);
+    set_enabled_if_changed(h.btn_npi_default, !busy);
+
+    // Page 2
+    set_enabled_if_changed(h.btn_app_all, !busy);
+    set_enabled_if_changed(h.btn_app_none, !busy);
+    set_enabled_if_changed(h.chk_app_silent, !busy);
+    for i in 0..APP_COUNT {
+        set_enabled_if_changed(h.app_checks[i], !busy);
+        set_enabled_if_changed(h.app_install_btns[i], !busy);
+    }
+
+    set_enabled_if_changed(h.btn_clear, !busy);
+
+    // Right Action Card CTA changes per active page
+    let (cta_label, cta_enabled) = if busy {
+        (
+            format!(
+                "正在执行 ({}/{})...",
+                (s.job_done + 1).min(s.job_total.max(1)),
+                s.job_total.max(1)
+            ),
+            false,
+        )
+    } else {
+        match s.page {
+            Page::Optimize => {
+                let c = (0..STEP_COUNT).filter(|&i| is_checked(h.checks[i])).count();
+                if c == 0 {
+                    ("请至少勾选 1 项优化".to_string(), false)
+                } else {
+                    (format!("一键优化（执行 {c} 项）"), true)
+                }
             }
-            SendMessageW(self.log, WM_VSCROLL, WPARAM(SB_BOTTOM.0 as usize), LPARAM(0));
-            // Refresh live log count / warn / error badge in the header strip
-            let hdr_rc = RECT {
+            Page::Tools => ("立即运行蓝屏分析".to_string(), true),
+            Page::Apps => {
+                let c = (0..APP_COUNT).filter(|&i| is_checked(h.app_checks[i])).count();
+                if c == 0 {
+                    ("请至少勾选 1 款软件".to_string(), false)
+                } else {
+                    (format!("一键下载安装（{c} 款）"), true)
+                }
+            }
+        }
+    };
+    set_enabled_if_changed(h.btn_cta, cta_enabled);
+    set_text_if_changed(h.btn_cta, &cta_label);
+    let _ = InvalidateRect(h.btn_cta, None, false);
+    let _ = InvalidateRect(h.hwnd, None, false);
+}
+
+unsafe fn apply_fonts_detached(fonts: Fonts, h: &UiHandles) {
+    for b in h.nav_btns {
+        set_font(b, fonts.body_bold);
+    }
+    for i in 0..STEP_COUNT {
+        set_font(h.checks[i], fonts.body);
+        set_font(h.exec_btns[i], fonts.small_bold);
+    }
+    set_font(h.nvidia_app, fonts.small);
+    set_font(h.btn_all, fonts.small_bold);
+    set_font(h.btn_none, fonts.small_bold);
+    set_font(h.btn_sys, fonts.small_bold);
+
+    set_font(h.btn_bsod_scan, fonts.small_bold);
+    set_font(h.btn_bsod_open, fonts.small_bold);
+    set_font(h.edit_rec_target, fonts.body);
+    set_font(h.btn_rec_browse, fonts.small_bold);
+    set_font(h.chk_rec_move, fonts.small);
+    set_font(h.chk_rec_temp, fonts.small);
+    set_font(h.btn_rec_apply, fonts.small_bold);
+    set_font(h.btn_rec_refresh, fonts.small_bold);
+    set_font(h.btn_npi_dl, fonts.small_bold);
+    set_font(h.btn_npi_open, fonts.small_bold);
+    set_font(h.edit_npi_exe, fonts.body);
+    set_font(h.btn_npi_browse, fonts.small_bold);
+    set_font(h.btn_npi_scan, fonts.small_bold);
+    set_font(h.btn_npi_disable, fonts.small_bold);
+    set_font(h.btn_npi_whitelist, fonts.small_bold);
+    set_font(h.btn_npi_default, fonts.small_bold);
+    set_font(h.list_npi_rules, fonts.small);
+
+    set_font(h.btn_app_all, fonts.small_bold);
+    set_font(h.btn_app_none, fonts.small_bold);
+    set_font(h.chk_app_silent, fonts.small);
+    for i in 0..APP_COUNT {
+        set_font(h.app_checks[i], fonts.body);
+        set_font(h.app_install_btns[i], fonts.small_bold);
+        set_font(h.app_site_btns[i], fonts.small);
+    }
+
+    set_font(h.btn_cta, fonts.cta);
+    set_font(h.btn_copy, fonts.small_bold);
+    set_font(h.btn_export, fonts.small_bold);
+    set_font(h.btn_log_dir, fonts.small_bold);
+    set_font(h.btn_clear, fonts.small_bold);
+    set_font(h.log, fonts.log);
+}
+
+unsafe fn apply_layout_moves(moves: &[(HWND, i32, i32, i32, i32)], log_hwnd: HWND, inner_rc: RECT) {
+    for &(hwnd, x, y, w, h) in moves {
+        let _ = MoveWindow(hwnd, x, y, w, h, true);
+    }
+    SendMessageW(log_hwnd, EM_SETRECT, WPARAM(0), LPARAM(&inner_rc as *const _ as isize));
+}
+
+impl AppState {
+    fn handles(&self) -> UiHandles {
+        UiHandles {
+            hwnd: self.hwnd,
+            nav_btns: self.nav_btns,
+            checks: self.checks,
+            exec_btns: self.exec_btns,
+            nvidia_app: self.nvidia_app,
+            btn_all: self.btn_all,
+            btn_none: self.btn_none,
+            btn_sys: self.btn_sys,
+            btn_bsod_scan: self.btn_bsod_scan,
+            btn_bsod_open: self.btn_bsod_open,
+            edit_rec_target: self.edit_rec_target,
+            btn_rec_browse: self.btn_rec_browse,
+            chk_rec_move: self.chk_rec_move,
+            chk_rec_temp: self.chk_rec_temp,
+            btn_rec_apply: self.btn_rec_apply,
+            btn_rec_refresh: self.btn_rec_refresh,
+            btn_npi_dl: self.btn_npi_dl,
+            btn_npi_open: self.btn_npi_open,
+            edit_npi_exe: self.edit_npi_exe,
+            btn_npi_browse: self.btn_npi_browse,
+            btn_npi_scan: self.btn_npi_scan,
+            btn_npi_disable: self.btn_npi_disable,
+            btn_npi_whitelist: self.btn_npi_whitelist,
+            btn_npi_default: self.btn_npi_default,
+            list_npi_rules: self.list_npi_rules,
+            app_checks: self.app_checks,
+            app_install_btns: self.app_install_btns,
+            app_site_btns: self.app_site_btns,
+            btn_app_all: self.btn_app_all,
+            btn_app_none: self.btn_app_none,
+            chk_app_silent: self.chk_app_silent,
+            btn_cta: self.btn_cta,
+            btn_copy: self.btn_copy,
+            btn_export: self.btn_export,
+            btn_log_dir: self.btn_log_dir,
+            btn_clear: self.btn_clear,
+            log: self.log,
+        }
+    }
+
+    fn log_target(&self) -> LogTarget {
+        LogTarget {
+            hwnd: self.hwnd,
+            log: self.log,
+            rich_edit: self.rich_edit,
+            hdr_rc: RECT {
                 left: self.layout.log_card.left,
                 top: self.layout.log_card.top,
                 right: self.layout.log_card.right,
                 bottom: self.layout.log_card.top + self.layout.log_hdr_h,
-            };
-            let _ = InvalidateRect(self.hwnd, Some(&hdr_rc), false);
+            },
         }
     }
 
-    fn clear_log(&mut self) {
-        logger::reset_ui_counters();
-        unsafe {
-            let _ = SetWindowTextW(self.log, w!(""));
-            if self.rich_edit {
-                SendMessageW(self.log, EM_SETBKGNDCOLOR, WPARAM(0), LPARAM(COL_LOG_BG.0 as isize));
-            }
+    fn refresh_snapshot(&self) -> RefreshSnapshot {
+        RefreshSnapshot {
+            handles: self.handles(),
+            page: self.page,
+            running: self.running,
+            npi_ready: self.npi_ready,
+            job_done: self.job_done,
+            job_total: self.job_total,
         }
-        self.append_log("界面日志已清空（完整会话记录仍保留在磁盘日志文件中，可点「目录」查看）。");
+    }
+
+    fn append_log(&mut self, line: &str) {
+        unsafe {
+            append_log_detached(self.log_target(), line);
+        }
     }
 
     fn reload_npi_rules(&mut self) {
         self.npi_rules = tools::load_overlay_rules();
         unsafe {
-            SendMessageW(self.list_npi_rules, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-            for (exe, mode) in &self.npi_rules {
-                let row = wide(&format!("{exe}  —  {}", mode.label()));
-                SendMessageW(
-                    self.list_npi_rules,
-                    LB_ADDSTRING,
-                    WPARAM(0),
-                    LPARAM(row.as_ptr() as isize),
-                );
-            }
+            reload_npi_rules_detached(self.list_npi_rules, &self.npi_rules);
         }
     }
 
@@ -988,197 +1302,21 @@ impl AppState {
     }
 
     fn apply_page_visibility(&self) {
-        let p0 = self.page == Page::Optimize;
-        let p1 = self.page == Page::Tools;
-        let p2 = self.page == Page::Apps;
         unsafe {
-            // Page 0
-            show_hwnd(self.btn_all, p0);
-            show_hwnd(self.btn_none, p0);
-            show_hwnd(self.btn_sys, p0);
-            show_hwnd(self.nvidia_app, p0);
-            for i in 0..STEP_COUNT {
-                show_hwnd(self.checks[i], p0);
-                show_hwnd(self.exec_btns[i], p0);
-            }
-
-            // Page 1
-            for h in [
-                self.btn_bsod_scan,
-                self.btn_bsod_open,
-                self.edit_rec_target,
-                self.btn_rec_browse,
-                self.chk_rec_move,
-                self.chk_rec_temp,
-                self.btn_rec_apply,
-                self.btn_rec_refresh,
-                self.btn_npi_dl,
-                self.btn_npi_open,
-                self.edit_npi_exe,
-                self.btn_npi_browse,
-                self.btn_npi_scan,
-                self.btn_npi_disable,
-                self.btn_npi_whitelist,
-                self.btn_npi_default,
-                self.list_npi_rules,
-            ] {
-                show_hwnd(h, p1);
-            }
-
-            // Page 2
-            show_hwnd(self.btn_app_all, p2);
-            show_hwnd(self.btn_app_none, p2);
-            show_hwnd(self.chk_app_silent, p2);
-            for i in 0..APP_COUNT {
-                show_hwnd(self.app_checks[i], p2);
-                show_hwnd(self.app_install_btns[i], p2);
-                show_hwnd(self.app_site_btns[i], p2);
-            }
-        }
-    }
-
-    fn switch_page(&mut self, page: Page) {
-        if self.page == page {
-            return;
-        }
-        self.page = page;
-        self.apply_page_visibility();
-        self.refresh_controls();
-        unsafe {
-            for b in self.nav_btns {
-                let _ = InvalidateRect(b, None, false);
-            }
+            apply_page_visibility_detached(self.page, &self.handles());
         }
     }
 
     fn refresh_controls(&self) {
-        let busy = self.running;
         unsafe {
-            // Page 0
-            for i in 0..STEP_COUNT {
-                let _ = EnableWindow(self.checks[i], !busy);
-                let _ = EnableWindow(self.exec_btns[i], !busy);
-            }
-            let _ = EnableWindow(self.nvidia_app, !busy && is_checked(self.checks[11]));
-            let _ = EnableWindow(self.btn_all, !busy);
-            let _ = EnableWindow(self.btn_none, !busy);
-            let _ = EnableWindow(self.btn_sys, !busy);
-
-            // Page 1
-            let _ = EnableWindow(self.btn_bsod_scan, !busy);
-            let _ = EnableWindow(self.btn_rec_apply, !busy);
-            let _ = EnableWindow(self.btn_rec_browse, !busy);
-            let _ = EnableWindow(self.btn_rec_refresh, !busy);
-            let _ = EnableWindow(self.btn_npi_dl, !busy);
-            let _ = EnableWindow(self.btn_npi_open, self.npi_ready);
-            let _ = EnableWindow(self.btn_npi_browse, !busy);
-            let _ = EnableWindow(self.btn_npi_scan, !busy);
-            let _ = EnableWindow(self.btn_npi_disable, !busy);
-            let _ = EnableWindow(self.btn_npi_whitelist, !busy);
-            let _ = EnableWindow(self.btn_npi_default, !busy);
-
-            // Page 2
-            let _ = EnableWindow(self.btn_app_all, !busy);
-            let _ = EnableWindow(self.btn_app_none, !busy);
-            let _ = EnableWindow(self.chk_app_silent, !busy);
-            for i in 0..APP_COUNT {
-                let _ = EnableWindow(self.app_checks[i], !busy);
-                let _ = EnableWindow(self.app_install_btns[i], !busy);
-            }
-
-            let _ = EnableWindow(self.btn_clear, !busy);
-
-            // Right Action Card CTA changes per active page
-            let (cta_label, cta_enabled) = if busy {
-                (
-                    format!(
-                        "正在执行 ({}/{})...",
-                        (self.job_done + 1).min(self.job_total.max(1)),
-                        self.job_total.max(1)
-                    ),
-                    false,
-                )
-            } else {
-                match self.page {
-                    Page::Optimize => {
-                        let c = self.selected_opt_count();
-                        if c == 0 {
-                            ("请至少勾选 1 项优化".to_string(), false)
-                        } else {
-                            (format!("一键优化（执行 {c} 项）"), true)
-                        }
-                    }
-                    Page::Tools => ("立即运行蓝屏分析".to_string(), true),
-                    Page::Apps => {
-                        let c = self.selected_app_count();
-                        if c == 0 {
-                            ("请至少勾选 1 款软件".to_string(), false)
-                        } else {
-                            (format!("一键下载安装（{c} 款）"), true)
-                        }
-                    }
-                }
-            };
-            let _ = EnableWindow(self.btn_cta, cta_enabled);
-            set_text(self.btn_cta, &cta_label);
-            let _ = InvalidateRect(self.btn_cta, None, false);
-            let _ = InvalidateRect(self.hwnd, None, false);
+            apply_refresh_detached(&self.refresh_snapshot());
         }
     }
 
-    fn apply_fonts(&self) {
-        unsafe {
-            for b in self.nav_btns {
-                set_font(b, self.fonts.body_bold);
-            }
-            for i in 0..STEP_COUNT {
-                set_font(self.checks[i], self.fonts.body);
-                set_font(self.exec_btns[i], self.fonts.small_bold);
-            }
-            set_font(self.nvidia_app, self.fonts.small);
-            set_font(self.btn_all, self.fonts.small_bold);
-            set_font(self.btn_none, self.fonts.small_bold);
-            set_font(self.btn_sys, self.fonts.small_bold);
-
-            set_font(self.btn_bsod_scan, self.fonts.small_bold);
-            set_font(self.btn_bsod_open, self.fonts.small_bold);
-            set_font(self.edit_rec_target, self.fonts.body);
-            set_font(self.btn_rec_browse, self.fonts.small_bold);
-            set_font(self.chk_rec_move, self.fonts.small);
-            set_font(self.chk_rec_temp, self.fonts.small);
-            set_font(self.btn_rec_apply, self.fonts.small_bold);
-            set_font(self.btn_rec_refresh, self.fonts.small_bold);
-            set_font(self.btn_npi_dl, self.fonts.small_bold);
-            set_font(self.btn_npi_open, self.fonts.small_bold);
-            set_font(self.edit_npi_exe, self.fonts.body);
-            set_font(self.btn_npi_browse, self.fonts.small_bold);
-            set_font(self.btn_npi_scan, self.fonts.small_bold);
-            set_font(self.btn_npi_disable, self.fonts.small_bold);
-            set_font(self.btn_npi_whitelist, self.fonts.small_bold);
-            set_font(self.btn_npi_default, self.fonts.small_bold);
-            set_font(self.list_npi_rules, self.fonts.small);
-
-            set_font(self.btn_app_all, self.fonts.small_bold);
-            set_font(self.btn_app_none, self.fonts.small_bold);
-            set_font(self.chk_app_silent, self.fonts.small);
-            for i in 0..APP_COUNT {
-                set_font(self.app_checks[i], self.fonts.body);
-                set_font(self.app_install_btns[i], self.fonts.small_bold);
-                set_font(self.app_site_btns[i], self.fonts.small);
-            }
-
-            set_font(self.btn_cta, self.fonts.cta);
-            set_font(self.btn_copy, self.fonts.small_bold);
-            set_font(self.btn_export, self.fonts.small_bold);
-            set_font(self.btn_log_dir, self.fonts.small_bold);
-            set_font(self.btn_clear, self.fonts.small_bold);
-            set_font(self.log, self.fonts.log);
-        }
-    }
-
-    fn compute_and_apply_layout(&mut self, client_w: i32, client_h: i32) {
+    fn compute_layout(&self, client_w: i32, client_h: i32) -> (Layout, Vec<(HWND, i32, i32, i32, i32)>, RECT) {
         let d = self.dpi;
         let s = |v: i32| sc(v, d);
+        let mut moves: Vec<(HWND, i32, i32, i32, i32)> = Vec::with_capacity(96);
 
         let sidebar_w = s(SIDEBAR_W);
         let header_h = s(HEADER_H);
@@ -1194,22 +1332,20 @@ impl AppState {
         let right_x = content_x + content_w + gutter;
         let right_w = (client_w - right_x - pad_x).max(s(240));
 
-        unsafe {
-            // Sidebar nav buttons
-            let mut ny = s(70);
-            for b in self.nav_btns {
-                let _ = MoveWindow(b, s(10), ny, sidebar_w - s(20), s(38), true);
-                ny += s(44);
-            }
-
-            // -------- Page 0: Optimization --------
-            let mut bx = content_x;
-            let _ = MoveWindow(self.btn_all, bx, top_y, s(56), toolbar_h, true);
-            bx += s(62);
-            let _ = MoveWindow(self.btn_none, bx, top_y, s(64), toolbar_h, true);
-            bx += s(70);
-            let _ = MoveWindow(self.btn_sys, bx, top_y, s(82), toolbar_h, true);
+        // Sidebar nav buttons
+        let mut ny = s(70);
+        for b in self.nav_btns {
+            moves.push((b, s(10), ny, sidebar_w - s(20), s(38)));
+            ny += s(44);
         }
+
+        // -------- Page 0: Optimization --------
+        let mut bx = content_x;
+        moves.push((self.btn_all, bx, top_y, s(56), toolbar_h));
+        bx += s(62);
+        moves.push((self.btn_none, bx, top_y, s(64), toolbar_h));
+        bx += s(70);
+        moves.push((self.btn_sys, bx, top_y, s(82), toolbar_h));
 
         let counts: [usize; 4] = std::array::from_fn(|cat| {
             STEP_META.iter().filter(|m| m.category == cat).count()
@@ -1255,10 +1391,8 @@ impl AppState {
                 let check_right = pill_left - s(8) - hint_w;
                 let check_x = rc.left + inner_x;
                 let check_w = (check_right - check_x).max(s(190));
-                unsafe {
-                    let _ = MoveWindow(self.checks[i], check_x, ry + (row_h - s(19)) / 2, check_w, s(19), true);
-                    let _ = MoveWindow(self.exec_btns[i], btn_x, ry + (row_h - btn_h) / 2, btn_w, btn_h, true);
-                }
+                moves.push((self.checks[i], check_x, ry + (row_h - s(19)) / 2, check_w, s(19)));
+                moves.push((self.exec_btns[i], btn_x, ry + (row_h - btn_h) / 2, btn_w, btn_h));
                 ry += row_h;
                 if i == 11 {
                     sub_row_rect = RECT {
@@ -1267,16 +1401,13 @@ impl AppState {
                         right: rc.right - inner_x,
                         bottom: ry + sub_h,
                     };
-                    unsafe {
-                        let _ = MoveWindow(
-                            self.nvidia_app,
-                            rc.left + inner_x + s(24),
-                            ry + (sub_h - s(17)) / 2,
-                            (content_w - inner_x * 2 - s(28)).max(s(200)),
-                            s(17),
-                            true,
-                        );
-                    }
+                    moves.push((
+                        self.nvidia_app,
+                        rc.left + inner_x + s(24),
+                        ry + (sub_h - s(17)) / 2,
+                        (content_w - inner_x * 2 - s(28)).max(s(200)),
+                        s(17),
+                    ));
                     ry += sub_h;
                 }
             }
@@ -1308,86 +1439,51 @@ impl AppState {
             bottom: npi_bot,
         };
         let cp = s(14);
-        unsafe {
-            // BSOD card controls
-            let by = tool_bsod_card.top + s(86);
-            let _ = MoveWindow(self.btn_bsod_scan, tool_bsod_card.left + cp, by, s(112), s(28), true);
-            let _ = MoveWindow(
-                self.btn_bsod_open,
-                tool_bsod_card.left + cp + s(122),
-                by,
-                s(146),
-                s(28),
-                true,
-            );
+        let by = tool_bsod_card.top + s(86);
+        moves.push((self.btn_bsod_scan, tool_bsod_card.left + cp, by, s(112), s(28)));
+        moves.push((self.btn_bsod_open, tool_bsod_card.left + cp + s(122), by, s(146), s(28)));
 
-            // Recording migration card controls
-            let edit_y = tool_rec_card.top + s(66);
-            let browse_w = s(86);
-            let edit_w = (content_w - cp * 2 - browse_w - s(8)).max(s(160));
-            let _ = MoveWindow(self.edit_rec_target, tool_rec_card.left + cp, edit_y, edit_w, s(25), true);
-            let _ = MoveWindow(
-                self.btn_rec_browse,
-                tool_rec_card.left + cp + edit_w + s(8),
-                edit_y,
-                browse_w,
-                s(25),
-                true,
-            );
-            let chk_y = edit_y + s(32);
-            let _ = MoveWindow(self.chk_rec_move, tool_rec_card.left + cp, chk_y, s(230), s(20), true);
-            let _ = MoveWindow(self.chk_rec_temp, tool_rec_card.left + cp + s(240), chk_y, s(230), s(20), true);
-            let act_y = chk_y + s(28);
-            let _ = MoveWindow(self.btn_rec_apply, tool_rec_card.left + cp, act_y, s(126), s(28), true);
-            let _ = MoveWindow(self.btn_rec_refresh, tool_rec_card.left + cp + s(136), act_y, s(96), s(28), true);
+        let edit_y = tool_rec_card.top + s(66);
+        let browse_w = s(86);
+        let edit_w = (content_w - cp * 2 - browse_w - s(8)).max(s(160));
+        moves.push((self.edit_rec_target, tool_rec_card.left + cp, edit_y, edit_w, s(25)));
+        moves.push((self.btn_rec_browse, tool_rec_card.left + cp + edit_w + s(8), edit_y, browse_w, s(25)));
+        let chk_y = edit_y + s(32);
+        moves.push((self.chk_rec_move, tool_rec_card.left + cp, chk_y, s(230), s(20)));
+        moves.push((self.chk_rec_temp, tool_rec_card.left + cp + s(240), chk_y, s(230), s(20)));
+        let act_y = chk_y + s(28);
+        moves.push((self.btn_rec_apply, tool_rec_card.left + cp, act_y, s(126), s(28)));
+        moves.push((self.btn_rec_refresh, tool_rec_card.left + cp + s(136), act_y, s(96), s(28)));
 
-            // NPI overlay card controls
-            let nh_y = tool_npi_card.top + s(38);
-            let _ = MoveWindow(self.btn_npi_open, tool_npi_card.right - cp - s(84), nh_y, s(84), s(24), true);
-            let _ = MoveWindow(self.btn_npi_dl, tool_npi_card.right - cp - s(176), nh_y, s(84), s(24), true);
+        let nh_y = tool_npi_card.top + s(38);
+        moves.push((self.btn_npi_open, tool_npi_card.right - cp - s(84), nh_y, s(84), s(24)));
+        moves.push((self.btn_npi_dl, tool_npi_card.right - cp - s(176), nh_y, s(84), s(24)));
 
-            let ne_y = tool_npi_card.top + s(70);
-            let scan_w = s(92);
-            let pick_w = s(84);
-            let nedit_w = (content_w - cp * 2 - scan_w - pick_w - s(16)).max(s(120));
-            let _ = MoveWindow(self.edit_npi_exe, tool_npi_card.left + cp, ne_y, nedit_w, s(25), true);
-            let _ = MoveWindow(self.btn_npi_browse, tool_npi_card.left + cp + nedit_w + s(8), ne_y, pick_w, s(25), true);
-            let _ = MoveWindow(
-                self.btn_npi_scan,
-                tool_npi_card.left + cp + nedit_w + pick_w + s(16),
-                ne_y,
-                scan_w,
-                s(25),
-                true,
-            );
+        let ne_y = tool_npi_card.top + s(70);
+        let scan_w = s(92);
+        let pick_w = s(84);
+        let nedit_w = (content_w - cp * 2 - scan_w - pick_w - s(16)).max(s(120));
+        moves.push((self.edit_npi_exe, tool_npi_card.left + cp, ne_y, nedit_w, s(25)));
+        moves.push((self.btn_npi_browse, tool_npi_card.left + cp + nedit_w + s(8), ne_y, pick_w, s(25)));
+        moves.push((self.btn_npi_scan, tool_npi_card.left + cp + nedit_w + pick_w + s(16), ne_y, scan_w, s(25)));
 
-            let nb_y = ne_y + s(33);
-            let bw = (content_w - cp * 2 - s(16)) / 3;
-            let _ = MoveWindow(self.btn_npi_disable, tool_npi_card.left + cp, nb_y, bw, s(27), true);
-            let _ = MoveWindow(self.btn_npi_whitelist, tool_npi_card.left + cp + bw + s(8), nb_y, bw, s(27), true);
-            let _ = MoveWindow(
-                self.btn_npi_default,
-                tool_npi_card.left + cp + (bw + s(8)) * 2,
-                nb_y,
-                bw,
-                s(27),
-                true,
-            );
+        let nb_y = ne_y + s(33);
+        let bw = (content_w - cp * 2 - s(16)) / 3;
+        moves.push((self.btn_npi_disable, tool_npi_card.left + cp, nb_y, bw, s(27)));
+        moves.push((self.btn_npi_whitelist, tool_npi_card.left + cp + bw + s(8), nb_y, bw, s(27)));
+        moves.push((self.btn_npi_default, tool_npi_card.left + cp + (bw + s(8)) * 2, nb_y, bw, s(27)));
 
-            let nl_y = nb_y + s(54);
-            let nl_h = (tool_npi_card.bottom - s(12) - nl_y).max(s(64));
-            let _ = MoveWindow(self.list_npi_rules, tool_npi_card.left + cp, nl_y, content_w - cp * 2, nl_h, true);
-        }
+        let nl_y = nb_y + s(54);
+        let nl_h = (tool_npi_card.bottom - s(12) - nl_y).max(s(64));
+        moves.push((self.list_npi_rules, tool_npi_card.left + cp, nl_y, content_w - cp * 2, nl_h));
 
         // -------- Page 2: Apps (2 cols x 7 rows) --------
-        unsafe {
-            let mut ax = content_x;
-            let _ = MoveWindow(self.btn_app_all, ax, top_y, s(56), toolbar_h, true);
-            ax += s(62);
-            let _ = MoveWindow(self.btn_app_none, ax, top_y, s(64), toolbar_h, true);
-            ax += s(76);
-            let _ = MoveWindow(self.chk_app_silent, ax, top_y + s(3), s(168), s(20), true);
-        }
+        let mut ax = content_x;
+        moves.push((self.btn_app_all, ax, top_y, s(56), toolbar_h));
+        ax += s(62);
+        moves.push((self.btn_app_none, ax, top_y, s(64), toolbar_h));
+        ax += s(76);
+        moves.push((self.chk_app_silent, ax, top_y + s(3), s(168), s(20)));
 
         let grid_top = top_y + toolbar_h + s(10);
         let col_gap = s(10);
@@ -1408,24 +1504,15 @@ impl AppState {
                 bottom: y + app_card_h,
             };
             app_cards[i] = rc;
-            unsafe {
-                let _ = MoveWindow(
-                    self.app_checks[i],
-                    rc.left + s(10),
-                    rc.top + (app_card_h - s(18)) / 2,
-                    s(18),
-                    s(18),
-                    true,
-                );
-                let site_w = s(40);
-                let inst_w = s(44);
-                let bh = s(22);
-                let by = rc.top + (app_card_h - bh) / 2;
-                let site_x = rc.right - s(10) - site_w;
-                let inst_x = site_x - s(5) - inst_w;
-                let _ = MoveWindow(self.app_install_btns[i], inst_x, by, inst_w, bh, true);
-                let _ = MoveWindow(self.app_site_btns[i], site_x, by, site_w, bh, true);
-            }
+            moves.push((self.app_checks[i], rc.left + s(10), rc.top + (app_card_h - s(18)) / 2, s(18), s(18)));
+            let site_w = s(40);
+            let inst_w = s(44);
+            let bh = s(22);
+            let aby = rc.top + (app_card_h - bh) / 2;
+            let site_x = rc.right - s(10) - site_w;
+            let inst_x = site_x - s(5) - inst_w;
+            moves.push((self.app_install_btns[i], inst_x, aby, inst_w, bh));
+            moves.push((self.app_site_btns[i], site_x, aby, site_w, bh));
         }
 
         // -------- Right persistent column: Action Card + Dark Log Console --------
@@ -1443,16 +1530,7 @@ impl AppState {
             right: action_card.right - ap,
             bottom: action_card.top + s(68),
         };
-        unsafe {
-            let _ = MoveWindow(
-                self.btn_cta,
-                action_card.left + ap,
-                action_card.top + s(82),
-                right_w - ap * 2,
-                s(36),
-                true,
-            );
-        }
+        moves.push((self.btn_cta, action_card.left + ap, action_card.top + s(82), right_w - ap * 2, s(36)));
 
         let log_top = action_card.bottom + s(10);
         let log_bottom = (client_h - bottom_pad).max(cards[3].bottom);
@@ -1463,37 +1541,34 @@ impl AppState {
             bottom: log_bottom,
         };
         let log_hdr_h = s(34);
-        unsafe {
-            let b_h = s(22);
-            let b_y = log_card.top + (log_hdr_h - b_h) / 2;
-            let bw = s(40);
-            let gap = s(4);
-            let clear_x = log_card.right - s(10) - bw;
-            let dir_x = clear_x - gap - bw;
-            let exp_x = dir_x - gap - bw;
-            let copy_x = exp_x - gap - bw;
-            let _ = MoveWindow(self.btn_clear, clear_x, b_y, bw, b_h, true);
-            let _ = MoveWindow(self.btn_log_dir, dir_x, b_y, bw, b_h, true);
-            let _ = MoveWindow(self.btn_export, exp_x, b_y, bw, b_h, true);
-            let _ = MoveWindow(self.btn_copy, copy_x, b_y, bw, b_h, true);
+        let b_h = s(22);
+        let b_y = log_card.top + (log_hdr_h - b_h) / 2;
+        let lbw = s(40);
+        let gap = s(4);
+        let clear_x = log_card.right - s(10) - lbw;
+        let dir_x = clear_x - gap - lbw;
+        let exp_x = dir_x - gap - lbw;
+        let copy_x = exp_x - gap - lbw;
+        moves.push((self.btn_clear, clear_x, b_y, lbw, b_h));
+        moves.push((self.btn_log_dir, dir_x, b_y, lbw, b_h));
+        moves.push((self.btn_export, exp_x, b_y, lbw, b_h));
+        moves.push((self.btn_copy, copy_x, b_y, lbw, b_h));
 
-            let log_inset = s(1);
-            let log_x = log_card.left + log_inset;
-            let log_y = log_card.top + log_hdr_h;
-            let log_w = (right_w - log_inset * 2).max(s(100));
-            let log_h = (log_card.bottom - s(6) - log_y).max(s(80));
-            let _ = MoveWindow(self.log, log_x, log_y, log_w, log_h, true);
+        let log_inset = s(1);
+        let log_x = log_card.left + log_inset;
+        let log_y = log_card.top + log_hdr_h;
+        let log_w = (right_w - log_inset * 2).max(s(100));
+        let log_h = (log_card.bottom - s(6) - log_y).max(s(80));
+        moves.push((self.log, log_x, log_y, log_w, log_h));
 
-            let inner_rc = RECT {
-                left: s(10),
-                top: s(8),
-                right: (log_w - s(10)).max(s(40)),
-                bottom: (log_h - s(8)).max(s(30)),
-            };
-            SendMessageW(self.log, EM_SETRECT, WPARAM(0), LPARAM(&inner_rc as *const _ as isize));
-        }
+        let inner_rc = RECT {
+            left: s(10),
+            top: s(8),
+            right: (log_w - s(10)).max(s(40)),
+            bottom: (log_h - s(8)).max(s(30)),
+        };
 
-        self.layout = Layout {
+        let layout = Layout {
             client_w,
             client_h,
             sidebar_w,
@@ -1515,6 +1590,15 @@ impl AppState {
             log_card,
             log_hdr_h,
         };
+        (layout, moves, inner_rc)
+    }
+
+    fn compute_and_apply_layout(&mut self, client_w: i32, client_h: i32) {
+        let (layout, moves, inner_rc) = self.compute_layout(client_w, client_h);
+        self.layout = layout;
+        unsafe {
+            apply_layout_moves(&moves, self.log, inner_rc);
+        }
     }
 
     // ------------------------------------------------------------ custom painting
@@ -2196,34 +2280,37 @@ fn post_event(hwnd: HWND, ev: UiEvent) {
 
 fn begin_busy(label: &str, total: usize) -> Option<usize> {
     if RUNNING.swap(true, Ordering::SeqCst) {
-        APP.with(|cell| {
-            if let Some(app) = cell.borrow_mut().as_mut() {
-                app.append_log("已有任务正在运行，请等待完成后再操作。");
-            }
-        });
+        let log_t = APP.with(|cell| cell.try_borrow().ok().and_then(|g| g.as_ref().map(|a| a.log_target())));
+        if let Some(t) = log_t {
+            unsafe { append_log_detached(t, "已有任务正在运行，请等待完成后再操作。"); }
+        }
         return None;
     }
-    let val = APP.with(|cell| {
-        if let Some(app) = cell.borrow_mut().as_mut() {
-            app.running = true;
-            app.job_total = total;
-            app.job_done = 0;
-            app.job_label = label.to_string();
-            app.anim_tick = 0;
-            app.refresh_controls();
-            unsafe {
-                SetTimer(app.hwnd, TIMER_ANIM_ID, 40, None);
+    let snap = APP.with(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(app) = g.as_mut() {
+                app.running = true;
+                app.job_total = total;
+                app.job_done = 0;
+                app.job_label = label.to_string();
+                app.anim_tick = 0;
+                return Some(app.refresh_snapshot());
             }
-            app.hwnd.0 as usize
-        } else {
-            0
         }
-    });
-    if val == 0 {
-        RUNNING.store(false, Ordering::SeqCst);
         None
-    } else {
-        Some(val)
+    });
+    match snap {
+        Some(s) => {
+            unsafe {
+                apply_refresh_detached(&s);
+                SetTimer(s.handles.hwnd, TIMER_ANIM_ID, 40, None);
+            }
+            Some(s.handles.hwnd.0 as usize)
+        }
+        None => {
+            RUNNING.store(false, Ordering::SeqCst);
+            None
+        }
     }
 }
 
@@ -2231,14 +2318,20 @@ fn start_opt_job(steps: Vec<usize>, nvidia_app: bool) {
     let Some(hwnd_val) = begin_busy("正在执行优化...", steps.len()) else {
         return;
     };
-    APP.with(|cell| {
-        if let Some(app) = cell.borrow_mut().as_mut() {
-            for &idx in &steps {
-                app.states[idx] = StepState::Queued;
+    let snap = APP.with(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(app) = g.as_mut() {
+                for &idx in &steps {
+                    app.states[idx] = StepState::Queued;
+                }
+                return Some(app.refresh_snapshot());
             }
-            app.refresh_controls();
         }
+        None
     });
+    if let Some(s) = snap {
+        unsafe { apply_refresh_detached(&s); }
+    }
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_val as *mut _);
         for idx in steps {
@@ -2503,6 +2596,13 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 state.append_log("提示：本工具以管理员权限运行；未真机测试，重要数据请先备份。");
                 state.refresh_controls();
 
+                APP.with(|cell| {
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        *g = Some(state);
+                    }
+                });
+                logger::write_trace(Level::Info, "UI WM_CREATE 完成，启动后台环境探测线程");
+
                 // Background non-blocking initial probes (system snapshot + recording path + installed apps)
                 let hwnd_val = hwnd.0 as usize;
                 std::thread::spawn(move || {
@@ -2518,22 +2618,35 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     for i in 0..APP_COUNT {
                         installed[i] = apps::is_app_installed(i);
                     }
+                    logger::write_trace(Level::Info, "后台已安装软件探测完成");
                     post_event(h, UiEvent::AppsInstalled(installed));
                 });
 
-                APP.with(|cell| *cell.borrow_mut() = Some(state));
                 LRESULT(0)
             }
             WM_SIZE => {
                 let cw = (lparam.0 & 0xffff) as i16 as i32;
                 let ch = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 if cw > 0 && ch > 0 {
-                    APP.with(|cell| {
-                        if let Some(app) = cell.borrow_mut().as_mut() {
-                            app.compute_and_apply_layout(cw, ch);
-                            let _ = InvalidateRect(hwnd, None, false);
-                        }
+                    let plan = APP.with(|cell| {
+                        cell.try_borrow().ok().and_then(|g| {
+                            g.as_ref().map(|app| {
+                                let (layout, moves, inner_rc) = app.compute_layout(cw, ch);
+                                (layout, moves, inner_rc, app.log)
+                            })
+                        })
                     });
+                    if let Some((layout, moves, inner_rc, log_hwnd)) = plan {
+                        APP.with(|cell| {
+                            if let Ok(mut g) = cell.try_borrow_mut() {
+                                if let Some(app) = g.as_mut() {
+                                    app.layout = layout;
+                                }
+                            }
+                        });
+                        apply_layout_moves(&moves, log_hwnd, inner_rc);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
                 }
                 LRESULT(0)
             }
@@ -2553,22 +2666,50 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             WM_DPICHANGED => {
                 let new_dpi = (wparam.0 & 0xffff) as u32;
                 let suggested = lparam.0 as *const RECT;
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        app.dpi = new_dpi;
-                        app.fonts.destroy();
-                        app.fonts = Fonts::create(new_dpi);
-                        app.apply_fonts();
-                        if !suggested.is_null() {
-                            let r = *suggested;
-                            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                let new_fonts = Fonts::create(new_dpi);
+                let swap = APP.with(|cell| {
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        if let Some(app) = g.as_mut() {
+                            app.dpi = new_dpi;
+                            let old_fonts = app.fonts;
+                            app.fonts = new_fonts;
+                            return Some((old_fonts, app.handles()));
                         }
-                        let mut cr = RECT::default();
-                        let _ = GetClientRect(hwnd, &mut cr);
-                        app.compute_and_apply_layout(cr.right - cr.left, cr.bottom - cr.top);
+                    }
+                    None
+                });
+                if let Some((mut old_fonts, handles)) = swap {
+                    apply_fonts_detached(new_fonts, &handles);
+                    old_fonts.destroy();
+                    if !suggested.is_null() {
+                        let r = *suggested;
+                        let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                    let mut cr = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut cr);
+                    let plan = APP.with(|cell| {
+                        cell.try_borrow().ok().and_then(|g| {
+                            g.as_ref().map(|app| {
+                                let (layout, moves, inner_rc) = app.compute_layout(cr.right - cr.left, cr.bottom - cr.top);
+                                (layout, moves, inner_rc, app.log)
+                            })
+                        })
+                    });
+                    if let Some((layout, moves, inner_rc, log_hwnd)) = plan {
+                        APP.with(|cell| {
+                            if let Ok(mut g) = cell.try_borrow_mut() {
+                                if let Some(app) = g.as_mut() {
+                                    app.layout = layout;
+                                }
+                            }
+                        });
+                        apply_layout_moves(&moves, log_hwnd, inner_rc);
                         let _ = InvalidateRect(hwnd, None, false);
                     }
-                });
+                } else {
+                    let mut f = new_fonts;
+                    f.destroy();
+                }
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
@@ -2576,8 +2717,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 APP.with(|cell| {
-                    if let Some(app) = cell.borrow().as_ref() {
-                        app.paint(hdc);
+                    if let Ok(g) = cell.try_borrow() {
+                        if let Some(app) = g.as_ref() {
+                            app.paint(hdc);
+                        }
                     }
                 });
                 let _ = EndPaint(hwnd, &ps);
@@ -2587,45 +2730,50 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let hdc = HDC(wparam.0 as *mut _);
                 let ctrl = HWND(lparam.0 as *mut _);
                 let ret = APP.with(|cell| {
-                    if let Some(app) = cell.borrow().as_ref() {
-                        if ctrl == app.log && !app.rich_edit {
-                            SetTextColor(hdc, COL_LOG_TEXT);
-                            SetBkColor(hdc, COL_LOG_BG);
-                            return Some(LRESULT(app.brushes.log_bg.0 as isize));
-                        }
-                        if ctrl == app.chk_app_silent {
-                            SetTextColor(hdc, COL_TEXT_SUB);
-                            SetBkColor(hdc, COL_BG);
-                            SetBkMode(hdc, OPAQUE);
-                            return Some(LRESULT(app.brushes.bg.0 as isize));
-                        }
-                        if let Some(idx) = (0..STEP_COUNT).find(|&i| app.checks[i] == ctrl) {
-                            if app.states[idx] == StepState::Running {
-                                SetTextColor(hdc, COL_RUN_FG);
-                                SetBkColor(hdc, COL_ACCENT_SOFT);
-                                SetBkMode(hdc, OPAQUE);
-                                return Some(LRESULT(app.brushes.accent_soft.0 as isize));
-                            }
-                        }
-                        SetTextColor(hdc, if ctrl == app.nvidia_app || ctrl == app.chk_rec_move || ctrl == app.chk_rec_temp { COL_TEXT_SUB } else { COL_TEXT });
-                        SetBkColor(hdc, COL_SURFACE);
-                        SetBkMode(hdc, OPAQUE);
-                        return Some(LRESULT(app.brushes.surface.0 as isize));
+                    let g = cell.try_borrow().ok()?;
+                    let app = g.as_ref()?;
+                    if ctrl == app.log && !app.rich_edit {
+                        SetTextColor(hdc, COL_LOG_TEXT);
+                        SetBkColor(hdc, COL_LOG_BG);
+                        return Some(LRESULT(app.brushes.log_bg.0 as isize));
                     }
-                    None
+                    if ctrl == app.chk_app_silent {
+                        SetTextColor(hdc, COL_TEXT_SUB);
+                        SetBkColor(hdc, COL_BG);
+                        SetBkMode(hdc, OPAQUE);
+                        return Some(LRESULT(app.brushes.bg.0 as isize));
+                    }
+                    if let Some(idx) = (0..STEP_COUNT).find(|&i| app.checks[i] == ctrl) {
+                        if app.states[idx] == StepState::Running {
+                            SetTextColor(hdc, COL_RUN_FG);
+                            SetBkColor(hdc, COL_ACCENT_SOFT);
+                            SetBkMode(hdc, OPAQUE);
+                            return Some(LRESULT(app.brushes.accent_soft.0 as isize));
+                        }
+                    }
+                    SetTextColor(hdc, if ctrl == app.nvidia_app || ctrl == app.chk_rec_move || ctrl == app.chk_rec_temp { COL_TEXT_SUB } else { COL_TEXT });
+                    SetBkColor(hdc, COL_SURFACE);
+                    SetBkMode(hdc, OPAQUE);
+                    Some(LRESULT(app.brushes.surface.0 as isize))
                 });
                 ret.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
             }
             WM_CTLCOLORBTN => {
-                let ret = APP.with(|cell| cell.borrow().as_ref().map(|app| LRESULT(app.brushes.surface.0 as isize)));
+                let ret = APP.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|app| LRESULT(app.brushes.surface.0 as isize)))
+                });
                 ret.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
             }
             WM_DRAWITEM => {
                 let dis = lparam.0 as *const DRAWITEMSTRUCT;
                 if !dis.is_null() {
                     APP.with(|cell| {
-                        if let Some(app) = cell.borrow().as_ref() {
-                            app.draw_owner_button(&*dis);
+                        if let Ok(g) = cell.try_borrow() {
+                            if let Some(app) = g.as_ref() {
+                                app.draw_owner_button(&*dis);
+                            }
                         }
                     });
                     return LRESULT(1);
@@ -2634,88 +2782,138 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             }
             WM_TIMER => {
                 if wparam.0 == TIMER_ANIM_ID {
-                    APP.with(|cell| {
-                        if let Some(app) = cell.borrow_mut().as_mut() {
-                            if app.running {
-                                app.anim_tick = app.anim_tick.wrapping_add(1);
-                                let _ = InvalidateRect(hwnd, Some(&app.layout.progress_rect), false);
+                    let rect = APP.with(|cell| {
+                        if let Ok(mut g) = cell.try_borrow_mut() {
+                            if let Some(app) = g.as_mut() {
+                                if app.running {
+                                    app.anim_tick = app.anim_tick.wrapping_add(1);
+                                    return Some(app.layout.progress_rect);
+                                }
                             }
                         }
+                        None
                     });
+                    if let Some(rc) = rect {
+                        let _ = InvalidateRect(hwnd, Some(&rc), false);
+                    }
                 }
                 LRESULT(0)
             }
             WM_APP_UPDATE => {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        let mut changed = false;
-                        if let Some(rx) = EVENT_RX.get() {
-                            if let Ok(rx) = rx.try_lock() {
-                                while let Ok(ev) = rx.try_recv() {
-                                    match ev {
-                                        UiEvent::Log(line) => app.append_log(&line),
-                                        UiEvent::StepStart(idx) => {
-                                            app.current_step = Some(idx);
-                                            app.states[idx] = StepState::Running;
-                                            app.job_label = format!("正在执行 · 第 {} 项", idx + 1);
-                                            changed = true;
+                // Step 1: Drain queued worker events with no APP borrow held.
+                let mut events = Vec::new();
+                if let Some(rx) = EVENT_RX.get() {
+                    if let Ok(rx) = rx.try_lock() {
+                        while let Ok(ev) = rx.try_recv() {
+                            events.push(ev);
+                        }
+                    }
+                }
+                if events.is_empty() {
+                    return LRESULT(0);
+                }
+
+                // Step 2: Apply pure state mutations only, collect deferred Win32 actions.
+                let mut pending_logs: Vec<String> = Vec::new();
+                let mut kill_timer = false;
+                let mut reload_npi = false;
+                let mut changed = false;
+                let (log_target, refresh_snap, npi_list_and_rules) = APP.with(|cell| {
+                    let mut lt = None;
+                    let mut rs = None;
+                    let mut nr = None;
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        if let Some(app) = g.as_mut() {
+                            for ev in events {
+                                match ev {
+                                    UiEvent::Log(line) => pending_logs.push(line),
+                                    UiEvent::StepStart(idx) => {
+                                        app.current_step = Some(idx);
+                                        app.states[idx] = StepState::Running;
+                                        app.job_label = format!("正在执行 · 第 {} 项", idx + 1);
+                                        changed = true;
+                                    }
+                                    UiEvent::StepDone { step_idx, outcome } => {
+                                        app.states[step_idx] = StepState::Done(outcome);
+                                        app.job_done += 1;
+                                        changed = true;
+                                    }
+                                    UiEvent::JobDone => {
+                                        app.running = false;
+                                        app.current_step = None;
+                                        app.job_label.clear();
+                                        kill_timer = true;
+                                        let (ok, skip, issue) = app.summary_counts();
+                                        pending_logs.push(format!("全部完成：成功 {ok}，跳过 {skip}，异常/提示 {issue}。"));
+                                        changed = true;
+                                    }
+                                    UiEvent::BsodStatus(s) => {
+                                        app.bsod_status = s;
+                                        changed = true;
+                                    }
+                                    UiEvent::RecPath(p) => {
+                                        app.rec_current_path = p;
+                                        changed = true;
+                                    }
+                                    UiEvent::NpiChanged => {
+                                        app.npi_ready = tools::find_npi_exe().is_some() || tools::has_embedded_npi();
+                                        reload_npi = true;
+                                        changed = true;
+                                    }
+                                    UiEvent::AppsInstalled(arr) => {
+                                        app.app_installed = arr;
+                                        changed = true;
+                                    }
+                                    UiEvent::AppProgress { done, total } => {
+                                        app.job_done = done;
+                                        app.job_total = total;
+                                        app.job_label = format!("正在安装 ({}/{total})", (done + 1).min(total));
+                                        changed = true;
+                                    }
+                                    UiEvent::ToolDone(msg) => {
+                                        app.running = false;
+                                        app.job_done = app.job_total;
+                                        app.job_label.clear();
+                                        kill_timer = true;
+                                        if !msg.is_empty() {
+                                            pending_logs.push(msg);
                                         }
-                                        UiEvent::StepDone { step_idx, outcome } => {
-                                            app.states[step_idx] = StepState::Done(outcome);
-                                            app.job_done += 1;
-                                            changed = true;
-                                        }
-                                        UiEvent::JobDone => {
-                                            app.running = false;
-                                            app.current_step = None;
-                                            app.job_label.clear();
-                                            let _ = KillTimer(hwnd, TIMER_ANIM_ID);
-                                            let (ok, skip, issue) = app.summary_counts();
-                                            app.append_log(&format!("全部完成：成功 {ok}，跳过 {skip}，异常/提示 {issue}。"));
-                                            changed = true;
-                                        }
-                                        UiEvent::BsodStatus(s) => {
-                                            app.bsod_status = s;
-                                            changed = true;
-                                        }
-                                        UiEvent::RecPath(p) => {
-                                            app.rec_current_path = p;
-                                            changed = true;
-                                        }
-                                        UiEvent::NpiChanged => {
-                                            app.npi_ready = tools::find_npi_exe().is_some() || tools::has_embedded_npi();
-                                            app.reload_npi_rules();
-                                            changed = true;
-                                        }
-                                        UiEvent::AppsInstalled(arr) => {
-                                            app.app_installed = arr;
-                                            changed = true;
-                                        }
-                                        UiEvent::AppProgress { done, total } => {
-                                            app.job_done = done;
-                                            app.job_total = total;
-                                            app.job_label = format!("正在安装 ({}/{total})", (done + 1).min(total));
-                                            changed = true;
-                                        }
-                                        UiEvent::ToolDone(msg) => {
-                                            app.running = false;
-                                            app.job_done = app.job_total;
-                                            app.job_label.clear();
-                                            let _ = KillTimer(hwnd, TIMER_ANIM_ID);
-                                            if !msg.is_empty() {
-                                                app.append_log(&msg);
-                                            }
-                                            changed = true;
-                                        }
+                                        changed = true;
                                     }
                                 }
                             }
+                            if reload_npi {
+                                app.npi_rules = tools::load_overlay_rules();
+                                nr = Some((app.list_npi_rules, app.npi_rules.clone()));
+                            }
+                            if !pending_logs.is_empty() {
+                                lt = Some(app.log_target());
+                            }
+                            if changed {
+                                rs = Some(app.refresh_snapshot());
+                            }
                         }
-                        if changed {
-                            app.refresh_controls();
-                        }
+                    } else {
+                        logger::write_trace(Level::Warn, "WM_APP_UPDATE: APP 暂时不可借用，已跳过本次 UI 刷新");
                     }
+                    (lt, rs, nr)
                 });
+
+                // Step 3: Run all Win32 message-dispatching calls with ZERO RefCell borrow held!
+                if kill_timer {
+                    let _ = KillTimer(hwnd, TIMER_ANIM_ID);
+                }
+                if let Some((list_hwnd, rules)) = npi_list_and_rules {
+                    reload_npi_rules_detached(list_hwnd, &rules);
+                }
+                if let Some(t) = log_target {
+                    for line in pending_logs {
+                        append_log_detached(t, &line);
+                    }
+                }
+                if let Some(s) = refresh_snap {
+                    apply_refresh_detached(&s);
+                }
                 LRESULT(0)
             }
             WM_COMMAND => {
@@ -2723,16 +2921,19 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let code = ((wparam.0 >> 16) & 0xffff) as u32;
 
                 if id == ID_NPI_LIST && code == LBN_SELCHANGE {
-                    APP.with(|cell| {
-                        if let Some(app) = cell.borrow().as_ref() {
-                            let idx = SendMessageW(app.list_npi_rules, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
-                            if idx >= 0 {
-                                if let Some((exe, _)) = app.npi_rules.get(idx as usize) {
-                                    set_text(app.edit_npi_exe, exe);
-                                }
+                    let info = APP.with(|cell| {
+                        cell.try_borrow().ok().and_then(|g| {
+                            g.as_ref().map(|app| (app.list_npi_rules, app.edit_npi_exe, app.npi_rules.clone()))
+                        })
+                    });
+                    if let Some((list_hwnd, edit_hwnd, rules)) = info {
+                        let idx = SendMessageW(list_hwnd, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                        if idx >= 0 {
+                            if let Some((exe, _)) = rules.get(idx as usize) {
+                                set_text(edit_hwnd, exe);
                             }
                         }
-                    });
+                    }
                     return LRESULT(0);
                 }
 
@@ -2749,139 +2950,191 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         AppsBatch(Vec<usize>, bool),
                         BrowseRec,
                         BrowseExe,
+                        ExportLog,
+                        CopyLog,
+                        OpenLogDir,
+                        ClearLog,
+                        OpenMinidump,
+                        OpenNpiGui,
+                        OpenAppSite(usize),
                     }
-                    let mut act = Action::None;
-                    APP.with(|cell| {
-                        if let Some(app) = cell.borrow_mut().as_mut() {
-                            match id {
-                                ID_NAV_OPT => app.switch_page(Page::Optimize),
-                                ID_NAV_TOOLS => app.switch_page(Page::Tools),
-                                ID_NAV_APPS => app.switch_page(Page::Apps),
 
-                                ID_ONE_CLICK => match app.page {
-                                    Page::Optimize => {
-                                        let steps: Vec<usize> = (0..STEP_COUNT).filter(|&i| is_checked(app.checks[i])).collect();
-                                        if steps.is_empty() {
-                                            app.append_log("请至少勾选一项后再点击「一键优化」。");
-                                        } else {
-                                            act = Action::Opt(steps, is_checked(app.nvidia_app));
-                                        }
-                                    }
-                                    Page::Tools => act = Action::BsodScan,
-                                    Page::Apps => {
-                                        let idxs: Vec<usize> = (0..APP_COUNT).filter(|&i| is_checked(app.app_checks[i])).collect();
-                                        if idxs.is_empty() {
-                                            app.append_log("请至少勾选一款软件后再点击批量安装。");
-                                        } else {
-                                            act = Action::AppsBatch(idxs, is_checked(app.chk_app_silent));
-                                        }
-                                    }
-                                },
-                                ID_SELECT_ALL => {
-                                    for i in 0..STEP_COUNT { set_checked(app.checks[i], true); }
-                                    app.refresh_controls();
-                                }
-                                ID_SELECT_NONE => {
-                                    for i in 0..STEP_COUNT { set_checked(app.checks[i], false); }
-                                    app.refresh_controls();
-                                }
-                                ID_SELECT_SYSTEM => {
-                                    for i in 0..STEP_COUNT { set_checked(app.checks[i], i < 8); }
-                                    app.refresh_controls();
-                                }
-                                ID_LOG_COPY => {
-                                    let t = logger::full_export_text();
-                                    if copy_to_clipboard(hwnd, &t) {
-                                        app.append_log(&format!(
-                                            "✔ 已复制完整诊断日志到剪贴板（{} 字节，含系统信息与命令追踪）。",
-                                            t.len()
-                                        ));
-                                    } else {
-                                        app.append_log("✘ 复制日志失败：无法打开剪贴板。");
+                    // Snapshot immutable handles & current page with zero Win32 calls inside borrow.
+                    let ctx = APP.with(|cell| {
+                        cell.try_borrow().ok().and_then(|g| {
+                            g.as_ref().map(|app| (app.handles(), app.log_target(), app.page))
+                        })
+                    });
+                    let Some((handles, log_t, cur_page)) = ctx else {
+                        return LRESULT(0);
+                    };
+
+                    let switch_to = |new_page: Page| {
+                        let snap = APP.with(|cell| {
+                            if let Ok(mut g) = cell.try_borrow_mut() {
+                                if let Some(app) = g.as_mut() {
+                                    if app.page != new_page {
+                                        app.page = new_page;
+                                        return Some(app.refresh_snapshot());
                                     }
                                 }
-                                ID_LOG_EXPORT => {
-                                    let default_name = logger::default_export_filename();
-                                    if let Some(dest) = pick_save_log_file(hwnd, &default_name) {
-                                        match logger::export_to_file(std::path::Path::new(&dest)) {
-                                            Ok(bytes) => app.append_log(&format!(
-                                                "✔ 完整诊断日志已导出: {dest} ({bytes} 字节)"
-                                            )),
-                                            Err(e) => app.append_log(&format!(
-                                                "✘ 导出日志失败: {e}"
-                                            )),
-                                        }
-                                    }
-                                }
-                                ID_LOG_DIR => {
-                                    let dir = logger::current_logs_dir();
-                                    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-                                    app.append_log(&format!("已打开日志目录: {}", dir.display()));
-                                }
-                                ID_LOG_CLEAR => app.clear_log(),
-
-                                // Page 1
-                                ID_BSOD_SCAN => act = Action::BsodScan,
-                                ID_BSOD_OPEN => {
-                                    let msgs = RefCell::new(Vec::new());
-                                    tools::open_minidump_folder(&|m| msgs.borrow_mut().push(m));
-                                    for m in msgs.into_inner() { app.append_log(&m); }
-                                }
-                                ID_REC_BROWSE => act = Action::BrowseRec,
-                                ID_REC_REFRESH => act = Action::RecRefresh,
-                                ID_REC_APPLY => {
-                                    act = Action::RecMigrate(
-                                        get_text(app.edit_rec_target),
-                                        is_checked(app.chk_rec_move),
-                                        is_checked(app.chk_rec_temp),
-                                    );
-                                }
-                                ID_NPI_DOWNLOAD => act = Action::NpiDownload,
-                                ID_NPI_OPEN => {
-                                    let msgs = RefCell::new(Vec::new());
-                                    tools::launch_npi_gui(&|m| msgs.borrow_mut().push(m));
-                                    for m in msgs.into_inner() { app.append_log(&m); }
-                                }
-                                ID_NPI_BROWSE => act = Action::BrowseExe,
-                                ID_NPI_SCAN => act = Action::NpiScan,
-                                ID_NPI_DISABLE => act = Action::NpiApply(get_text(app.edit_npi_exe), OverlayMode::Disable),
-                                ID_NPI_WHITELIST => act = Action::NpiApply(get_text(app.edit_npi_exe), OverlayMode::Whitelist),
-                                ID_NPI_DEFAULT => act = Action::NpiApply(get_text(app.edit_npi_exe), OverlayMode::Default),
-
-                                // Page 2
-                                ID_APP_ALL => {
-                                    for i in 0..APP_COUNT { set_checked(app.app_checks[i], true); }
-                                    app.refresh_controls();
-                                }
-                                ID_APP_NONE => {
-                                    for i in 0..APP_COUNT { set_checked(app.app_checks[i], false); }
-                                    app.refresh_controls();
-                                }
-                                x if (ID_APP_CHECK_BASE..ID_APP_CHECK_BASE + APP_COUNT as i32).contains(&x) => {
-                                    app.refresh_controls();
-                                }
-                                x if (ID_APP_INSTALL_BASE..ID_APP_INSTALL_BASE + APP_COUNT as i32).contains(&x) => {
-                                    let idx = (x - ID_APP_INSTALL_BASE) as usize;
-                                    act = Action::AppsBatch(vec![idx], is_checked(app.chk_app_silent));
-                                }
-                                x if (ID_APP_SITE_BASE..ID_APP_SITE_BASE + APP_COUNT as i32).contains(&x) => {
-                                    let idx = (x - ID_APP_SITE_BASE) as usize;
-                                    let msgs = RefCell::new(Vec::new());
-                                    apps::open_official_page(idx, &|m| msgs.borrow_mut().push(m));
-                                    for m in msgs.into_inner() { app.append_log(&m); }
-                                }
-
-                                x if (ID_CHECK_BASE..ID_CHECK_BASE + STEP_COUNT as i32).contains(&x) => app.refresh_controls(),
-                                x if (ID_EXEC_BASE..ID_EXEC_BASE + STEP_COUNT as i32).contains(&x) => {
-                                    act = Action::Opt(vec![(x - ID_EXEC_BASE) as usize], is_checked(app.nvidia_app));
-                                }
-                                _ => {}
+                            }
+                            None
+                        });
+                        if let Some(s) = snap {
+                            apply_page_visibility_detached(new_page, &s.handles);
+                            apply_refresh_detached(&s);
+                            for b in s.handles.nav_btns {
+                                let _ = InvalidateRect(b, None, false);
                             }
                         }
-                    });
+                    };
+
+                    let refresh_now = || {
+                        let snap = APP.with(|cell| {
+                            cell.try_borrow().ok().and_then(|g| g.as_ref().map(|a| a.refresh_snapshot()))
+                        });
+                        if let Some(s) = snap {
+                            apply_refresh_detached(&s);
+                        }
+                    };
+
+                    let mut act = Action::None;
+                    match id {
+                        ID_NAV_OPT => switch_to(Page::Optimize),
+                        ID_NAV_TOOLS => switch_to(Page::Tools),
+                        ID_NAV_APPS => switch_to(Page::Apps),
+
+                        ID_ONE_CLICK => match cur_page {
+                            Page::Optimize => {
+                                let steps: Vec<usize> = (0..STEP_COUNT).filter(|&i| is_checked(handles.checks[i])).collect();
+                                if steps.is_empty() {
+                                    append_log_detached(log_t, "请至少勾选一项后再点击「一键优化」。");
+                                } else {
+                                    act = Action::Opt(steps, is_checked(handles.nvidia_app));
+                                }
+                            }
+                            Page::Tools => act = Action::BsodScan,
+                            Page::Apps => {
+                                let idxs: Vec<usize> = (0..APP_COUNT).filter(|&i| is_checked(handles.app_checks[i])).collect();
+                                if idxs.is_empty() {
+                                    append_log_detached(log_t, "请至少勾选一款软件后再点击批量安装。");
+                                } else {
+                                    act = Action::AppsBatch(idxs, is_checked(handles.chk_app_silent));
+                                }
+                            }
+                        },
+                        ID_SELECT_ALL => {
+                            for i in 0..STEP_COUNT { set_checked(handles.checks[i], true); }
+                            refresh_now();
+                        }
+                        ID_SELECT_NONE => {
+                            for i in 0..STEP_COUNT { set_checked(handles.checks[i], false); }
+                            refresh_now();
+                        }
+                        ID_SELECT_SYSTEM => {
+                            for i in 0..STEP_COUNT { set_checked(handles.checks[i], i < 8); }
+                            refresh_now();
+                        }
+                        ID_LOG_COPY => act = Action::CopyLog,
+                        ID_LOG_EXPORT => act = Action::ExportLog,
+                        ID_LOG_DIR => act = Action::OpenLogDir,
+                        ID_LOG_CLEAR => act = Action::ClearLog,
+
+                        // Page 1
+                        ID_BSOD_SCAN => act = Action::BsodScan,
+                        ID_BSOD_OPEN => act = Action::OpenMinidump,
+                        ID_REC_BROWSE => act = Action::BrowseRec,
+                        ID_REC_REFRESH => act = Action::RecRefresh,
+                        ID_REC_APPLY => {
+                            act = Action::RecMigrate(
+                                get_text(handles.edit_rec_target),
+                                is_checked(handles.chk_rec_move),
+                                is_checked(handles.chk_rec_temp),
+                            );
+                        }
+                        ID_NPI_DOWNLOAD => act = Action::NpiDownload,
+                        ID_NPI_OPEN => act = Action::OpenNpiGui,
+                        ID_NPI_BROWSE => act = Action::BrowseExe,
+                        ID_NPI_SCAN => act = Action::NpiScan,
+                        ID_NPI_DISABLE => act = Action::NpiApply(get_text(handles.edit_npi_exe), OverlayMode::Disable),
+                        ID_NPI_WHITELIST => act = Action::NpiApply(get_text(handles.edit_npi_exe), OverlayMode::Whitelist),
+                        ID_NPI_DEFAULT => act = Action::NpiApply(get_text(handles.edit_npi_exe), OverlayMode::Default),
+
+                        // Page 2
+                        ID_APP_ALL => {
+                            for i in 0..APP_COUNT { set_checked(handles.app_checks[i], true); }
+                            refresh_now();
+                        }
+                        ID_APP_NONE => {
+                            for i in 0..APP_COUNT { set_checked(handles.app_checks[i], false); }
+                            refresh_now();
+                        }
+                        x if (ID_APP_CHECK_BASE..ID_APP_CHECK_BASE + APP_COUNT as i32).contains(&x) => {
+                            refresh_now();
+                        }
+                        x if (ID_APP_INSTALL_BASE..ID_APP_INSTALL_BASE + APP_COUNT as i32).contains(&x) => {
+                            let idx = (x - ID_APP_INSTALL_BASE) as usize;
+                            act = Action::AppsBatch(vec![idx], is_checked(handles.chk_app_silent));
+                        }
+                        x if (ID_APP_SITE_BASE..ID_APP_SITE_BASE + APP_COUNT as i32).contains(&x) => {
+                            let idx = (x - ID_APP_SITE_BASE) as usize;
+                            act = Action::OpenAppSite(idx);
+                        }
+
+                        x if (ID_CHECK_BASE..ID_CHECK_BASE + STEP_COUNT as i32).contains(&x) => refresh_now(),
+                        x if (ID_EXEC_BASE..ID_EXEC_BASE + STEP_COUNT as i32).contains(&x) => {
+                            act = Action::Opt(vec![(x - ID_EXEC_BASE) as usize], is_checked(handles.nvidia_app));
+                        }
+                        _ => {}
+                    }
 
                     match act {
                         Action::None => {}
+                        Action::CopyLog => {
+                            let t = logger::full_export_text();
+                            if copy_to_clipboard(hwnd, &t) {
+                                append_log_detached(
+                                    log_t,
+                                    &format!("✔ 已复制完整诊断日志到剪贴板（{} 字节，含系统信息与命令追踪）。", t.len()),
+                                );
+                            } else {
+                                append_log_detached(log_t, "✘ 复制日志失败：无法打开剪贴板。");
+                            }
+                        }
+                        Action::ExportLog => {
+                            let default_name = logger::default_export_filename();
+                            if let Some(dest) = pick_save_log_file(hwnd, &default_name) {
+                                match logger::export_to_file(std::path::Path::new(&dest)) {
+                                    Ok(bytes) => append_log_detached(
+                                        log_t,
+                                        &format!("✔ 完整诊断日志已导出: {dest} ({bytes} 字节)"),
+                                    ),
+                                    Err(e) => append_log_detached(log_t, &format!("✘ 导出日志失败: {e}")),
+                                }
+                            }
+                        }
+                        Action::OpenLogDir => {
+                            let dir = logger::current_logs_dir();
+                            let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                            append_log_detached(log_t, &format!("已打开日志目录: {}", dir.display()));
+                        }
+                        Action::ClearLog => clear_log_detached(log_t),
+                        Action::OpenMinidump => {
+                            let msgs = RefCell::new(Vec::new());
+                            tools::open_minidump_folder(&|m| msgs.borrow_mut().push(m));
+                            for m in msgs.into_inner() { append_log_detached(log_t, &m); }
+                        }
+                        Action::OpenNpiGui => {
+                            let msgs = RefCell::new(Vec::new());
+                            tools::launch_npi_gui(&|m| msgs.borrow_mut().push(m));
+                            for m in msgs.into_inner() { append_log_detached(log_t, &m); }
+                        }
+                        Action::OpenAppSite(idx) => {
+                            let msgs = RefCell::new(Vec::new());
+                            apps::open_official_page(idx, &|m| msgs.borrow_mut().push(m));
+                            for m in msgs.into_inner() { append_log_detached(log_t, &m); }
+                        }
                         Action::Opt(steps, nv) => start_opt_job(steps, nv),
                         Action::BsodScan => start_tool_job("正在分析蓝屏日志...", |log, h| {
                             let summary = tools::run_bsod_analysis(log);
@@ -2917,20 +3170,12 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         Action::AppsBatch(idxs, silent) => start_apps_job(idxs, silent),
                         Action::BrowseRec => {
                             if let Some(dir) = pick_folder(hwnd, "选择 NVIDIA App 视频录制目标文件夹") {
-                                APP.with(|cell| {
-                                    if let Some(app) = cell.borrow().as_ref() {
-                                        set_text(app.edit_rec_target, &dir);
-                                    }
-                                });
+                                set_text(handles.edit_rec_target, &dir);
                             }
                         }
                         Action::BrowseExe => {
                             if let Some(exe) = pick_exe_file(hwnd, "选择要开关 NVIDIA 覆盖层的程序 (.exe)") {
-                                APP.with(|cell| {
-                                    if let Some(app) = cell.borrow().as_ref() {
-                                        set_text(app.edit_npi_exe, &exe);
-                                    }
-                                });
+                                set_text(handles.edit_npi_exe, &exe);
                             }
                         }
                     }
@@ -2938,15 +3183,18 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 LRESULT(0)
             }
             WM_DESTROY => {
+                logger::write_trace(Level::Info, "UI 收到 WM_DESTROY，正常退出");
                 let _ = KillTimer(hwnd, TIMER_ANIM_ID);
                 APP.with(|cell| {
-                    if let Some(mut app) = cell.borrow_mut().take() {
-                        app.fonts.destroy();
-                        app.brushes.destroy();
-                        for hbmp in &mut app.app_icons {
-                            if !hbmp.is_invalid() {
-                                let _ = DeleteObject(*hbmp);
-                                *hbmp = HBITMAP::default();
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        if let Some(mut app) = g.take() {
+                            app.fonts.destroy();
+                            app.brushes.destroy();
+                            for hbmp in &mut app.app_icons {
+                                if !hbmp.is_invalid() {
+                                    let _ = DeleteObject(*hbmp);
+                                    *hbmp = HBITMAP::default();
+                                }
                             }
                         }
                     }
@@ -3024,11 +3272,17 @@ pub fn run() {
         )
         .unwrap_or_default();
 
+        if hwnd.0.is_null() {
+            logger::write_trace(Level::Err, "CreateWindowExW 返回空句柄，无法启动界面");
+            return;
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
+        logger::write_trace(Level::Info, "主窗口已显示，进入消息循环");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        logger::write_trace(Level::Info, "消息循环已结束");
     }
 }

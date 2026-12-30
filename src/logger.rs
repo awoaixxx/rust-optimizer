@@ -11,7 +11,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use windows::core::{w, PCWSTR};
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_TOPMOST};
 
 const MAX_LOG_FILES: usize = 20;
 
@@ -199,7 +201,7 @@ pub fn init() {
         Mutex::new(state)
     });
 
-    // Record panics to disk before aborting (GUI subsystem has no console)
+    // Record panics to disk and show a visible dialog before aborting (GUI subsystem has no console)
     std::panic::set_hook(Box::new(|info| {
         let loc = info
             .location()
@@ -211,7 +213,45 @@ pub fn init() {
             .copied()
             .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
             .unwrap_or("(non-string panic payload)");
-        write_trace(Level::Err, &format!("PANIC at {loc}: {msg}"));
+        let (_, full_ts, _) = timestamp_parts();
+        let disk_line = format!("[{full_ts}] [ERR ] PANIC at {loc}: {msg}\r\n");
+
+        let mut log_path_display = String::new();
+        let mut wrote = false;
+        if let Some(lock) = LOGGER.get() {
+            // Use try_lock so panicking while holding LOGGER never deadlocks.
+            if let Ok(mut st) = lock.try_lock() {
+                log_path_display = st.path.display().to_string();
+                st.buffer.push_str(&disk_line);
+                if let Some(f) = st.file.as_mut() {
+                    wrote = f.write_all(disk_line.as_bytes()).is_ok();
+                    let _ = f.flush();
+                }
+            }
+        }
+        if !wrote {
+            let fallback = logs_dir().join("panic-fallback.log");
+            log_path_display = fallback.display().to_string();
+            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&fallback) {
+                let _ = f.write_all(disk_line.as_bytes());
+                let _ = f.flush();
+            }
+        }
+
+        let body: Vec<u16> = format!(
+            "程序发生致命错误并即将退出。\r\n\r\n位置: {loc}\r\n原因: {msg}\r\n\r\n日志路径:\r\n{log_path_display}\r\n\r\n请将此日志内容反馈以排查问题。"
+        )
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                PCWSTR(body.as_ptr()),
+                w!("Windows 一键优化 — 致命错误"),
+                MB_OK | MB_ICONERROR | MB_TOPMOST,
+            );
+        }
     }));
 }
 
