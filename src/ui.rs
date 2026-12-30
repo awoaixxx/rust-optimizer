@@ -133,84 +133,90 @@ const SIDEBAR_W: i32 = 176;
 const HEADER_H: i32 = 64;
 const ACTIVITY_H: i32 = 34;
 
-// ---------------------------------------------------------------- palette (Minimalist Neutral)
+// ---------------------------------------------------------------- palette (Nordic Cobalt Minimal)
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
 // Surfaces & hairlines
-const COL_BG: COLORREF = rgb(0xF8, 0xF9, 0xFA);           // Airy alabaster canvas
+const COL_BG: COLORREF = rgb(0xF4, 0xF6, 0xFA);           // Cool airy ice-mist canvas
 const COL_SIDEBAR: COLORREF = rgb(0xFF, 0xFF, 0xFF);      // Pure white sidebar
-const COL_SIDEBAR_DIV: COLORREF = rgb(0xEA, 0xEC, 0xEF);  // Whisper-light seam
-const COL_SIDEBAR_HOVER: COLORREF = rgb(0xF4, 0xF5, 0xF7);
-const COL_SIDEBAR_ACTIVE: COLORREF = rgb(0xF0, 0xF2, 0xF5);
+const COL_SIDEBAR_DIV: COLORREF = rgb(0xE3, 0xE8, 0xF0);  // Crisp cool seam
+const COL_SIDEBAR_HOVER: COLORREF = rgb(0xF2, 0xF6, 0xFC);
+const COL_SIDEBAR_ACTIVE: COLORREF = rgb(0xEB, 0xF2, 0xFF); // Soft sky-blue active nav
 const COL_SURFACE: COLORREF = rgb(0xFF, 0xFF, 0xFF);      // Pure white card surface
-const COL_ROW_SELECTED: COLORREF = rgb(0xF6, 0xF7, 0xF9); // Subtle checked app row tint
-const COL_BORDER: COLORREF = rgb(0xE6, 0xE8, 0xEC);       // Crisp 1px card hairline
-const COL_DIVIDER: COLORREF = rgb(0xEE, 0xF0, 0xF3);      // Section / footer hairline
-const COL_ROW_DIV: COLORREF = rgb(0xF1, 0xF3, 0xF5);      // Inset row divider
+const COL_ROW_SELECTED: COLORREF = rgb(0xF3, 0xF7, 0xFF); // Whisper ice-blue checked row
+const COL_BORDER: COLORREF = rgb(0xE1, 0xE7, 0xF0);       // Cool 1px card hairline
+const COL_DIVIDER: COLORREF = rgb(0xE8, 0xED, 0xF5);      // Section / footer hairline
+const COL_ROW_DIV: COLORREF = rgb(0xEF, 0xF2, 0xF7);      // Inset row divider
 
-// Typography ink
-const COL_TEXT: COLORREF = rgb(0x11, 0x18, 0x27);         // Deep slate-charcoal
-const COL_TEXT_SUB: COLORREF = rgb(0x5B, 0x62, 0x70);     // Calm neutral secondary
-const COL_TEXT_MUTED: COLORREF = rgb(0x8C, 0x93, 0xA0);   // Quiet caption / meta
+// Typography ink (cool Slate scale)
+const COL_TEXT: COLORREF = rgb(0x0F, 0x17, 0x2A);         // Slate 900
+const COL_TEXT_SUB: COLORREF = rgb(0x47, 0x55, 0x69);     // Slate 600
+const COL_TEXT_MUTED: COLORREF = rgb(0x82, 0x90, 0xA5);   // Crisp cool muted slate
 
-// Primary graphite-ink accent (calm, timeless monochrome)
-const COL_INK: COLORREF = rgb(0x18, 0x18, 0x1B);
-const COL_INK_HOVER: COLORREF = rgb(0x27, 0x27, 0x2A);
-const COL_INK_PRESS: COLORREF = rgb(0x09, 0x09, 0x0B);
-const COL_INK_SHIMMER: COLORREF = rgb(0x71, 0x71, 0x7A);
+// Primary brand accent — Refined Royal Cobalt
+const COL_INK: COLORREF = rgb(0x25, 0x63, 0xEB);          // Cobalt 600
+const COL_INK_HOVER: COLORREF = rgb(0x1D, 0x4E, 0xD8);    // Cobalt 700
+const COL_INK_PRESS: COLORREF = rgb(0x1E, 0x40, 0xAF);    // Cobalt 800
+const COL_INK_SHIMMER: COLORREF = rgb(0x60, 0xA5, 0xFA);  // Sky shimmer
 
-// Subtle accent reserved for active runtime progress
+// Cohesive cool-spectrum section accents
+const COL_CAT_INDIGO: COLORREF = rgb(0x4F, 0x46, 0xE5);   // Indigo 600
+const COL_CAT_TEAL: COLORREF = rgb(0x0D, 0x94, 0x88);     // Teal 600
+const COL_CAT_SKY: COLORREF = rgb(0x02, 0x84, 0xC7);      // Sky 600
+
+// Soft accent tints
 const COL_ACCENT: COLORREF = rgb(0x25, 0x63, 0xEB);
-const COL_ACCENT_SOFT: COLORREF = rgb(0xEF, 0xF6, 0xFF);
+const COL_ACCENT_SOFT: COLORREF = rgb(0xEC, 0xF3, 0xFF);
 const COL_ACCENT_SOFT_HOVER: COLORREF = rgb(0xDB, 0xEA, 0xFE);
 
-// Restrained semantic colors (only shown for real status/outcome)
-const COL_GREEN: COLORREF = rgb(0x16, 0xA3, 0x4A);
-const COL_ORANGE: COLORREF = rgb(0xD9, 0x77, 0x06);
+// Crisp semantic accents
+const COL_GREEN: COLORREF = rgb(0x10, 0xB9, 0x81);        // Emerald 500
+const COL_ORANGE: COLORREF = rgb(0xF5, 0x9E, 0x0B);       // Amber 500
 
-// Toggle switches (minimalist charcoal ON, light neutral OFF)
-const COL_TOGGLE_OFF: COLORREF = rgb(0xDF, 0xE2, 0xE7);
-const COL_TOGGLE_OFF_HOVER: COLORREF = rgb(0xCE, 0xD3, 0xDC);
+// Toggle switches (vibrant Cobalt ON, crisp cool OFF)
+const COL_TOGGLE_OFF: COLORREF = rgb(0xD6, 0xDF, 0xEB);
+const COL_TOGGLE_OFF_HOVER: COLORREF = rgb(0xC2, 0xCF, 0xE0);
 
-// Flat borderless & soft-surface buttons
-const COL_BTN_SOFT: COLORREF = rgb(0xF3, 0xF4, 0xF6);
-const COL_BTN_SOFT_HOVER: COLORREF = rgb(0xE8, 0xEA, 0xEE);
-const COL_BTN_SOFT_PRESS: COLORREF = rgb(0xDD, 0xE1, 0xE7);
-const COL_BTN_DISABLED_TEXT: COLORREF = rgb(0xB0, 0xB6, 0xC1);
-const COL_INPUT_BORDER: COLORREF = rgb(0xDC, 0xE0, 0xE6);
-const COL_SEG_TRACK: COLORREF = rgb(0xEF, 0xF1, 0xF4);
+// Flat borderless cool-tinted buttons
+const COL_BTN_SOFT: COLORREF = rgb(0xF1, 0xF5, 0xFB);
+const COL_BTN_SOFT_HOVER: COLORREF = rgb(0xE4, 0xEC, 0xFA);
+const COL_BTN_SOFT_PRESS: COLORREF = rgb(0xD3, 0xE0, 0xF5);
+const COL_BTN_DISABLED_BG: COLORREF = rgb(0xE6, 0xEC, 0xF5);
+const COL_BTN_DISABLED_TEXT: COLORREF = rgb(0x7C, 0x8C, 0xA4);
+const COL_INPUT_BORDER: COLORREF = rgb(0xD2, 0xDB, 0xE8);
+const COL_SEG_TRACK: COLORREF = rgb(0xEA, 0xEF, 0xF6);
 
-// Destructive (soft rose, borderless)
+// Destructive (soft coral-rose, borderless)
 const COL_DANGER_BG: COLORREF = rgb(0xFE, 0xF2, 0xF2);
-const COL_DANGER_HOVER: COLORREF = rgb(0xFD, 0xE2, 0xE2);
-const COL_DANGER_FG: COLORREF = rgb(0xB9, 0x1C, 0x1C);
+const COL_DANGER_HOVER: COLORREF = rgb(0xFE, 0xE2, 0xE2);
+const COL_DANGER_FG: COLORREF = rgb(0xDC, 0x26, 0x26);
 
-const COL_TRACK: COLORREF = rgb(0xE8, 0xEA, 0xEE);
+const COL_TRACK: COLORREF = rgb(0xE3, 0xE9, 0xF2);
 
-// Semantic pills (soft pastel, no harsh borders)
-const COL_QUEUE_BG: COLORREF = rgb(0xF1, 0xF3, 0xF5);
-const COL_QUEUE_FG: COLORREF = rgb(0x52, 0x58, 0x66);
-const COL_RUN_BG: COLORREF = rgb(0xEF, 0xF6, 0xFF);
+// Semantic pills (fresh pastel, no harsh borders)
+const COL_QUEUE_BG: COLORREF = rgb(0xF1, 0xF5, 0xFB);
+const COL_QUEUE_FG: COLORREF = rgb(0x47, 0x55, 0x69);
+const COL_RUN_BG: COLORREF = rgb(0xEF, 0xF5, 0xFF);
 const COL_RUN_FG: COLORREF = rgb(0x1D, 0x4E, 0xD8);
-const COL_OK_BG: COLORREF = rgb(0xF0, 0xFD, 0xF4);
-const COL_OK_FG: COLORREF = rgb(0x15, 0x80, 0x3D);
+const COL_OK_BG: COLORREF = rgb(0xEC, 0xFD, 0xF5);
+const COL_OK_FG: COLORREF = rgb(0x04, 0x78, 0x57);
 const COL_WARN_BG: COLORREF = rgb(0xFF, 0xFB, 0xEB);
 const COL_WARN_FG: COLORREF = rgb(0xB4, 0x53, 0x09);
 const COL_FAIL_BG: COLORREF = rgb(0xFE, 0xF2, 0xF2);
-const COL_FAIL_FG: COLORREF = rgb(0xB9, 0x1C, 0x1C);
+const COL_FAIL_FG: COLORREF = rgb(0xDC, 0x26, 0x26);
 
-// Light minimalist console surface
-const COL_LOG_BG: COLORREF = rgb(0xFC, 0xFD, 0xFE);
+// Clean cool-white console surface
+const COL_LOG_BG: COLORREF = rgb(0xF8, 0xFA, 0xFD);
 const COL_LOG_HDR: COLORREF = rgb(0xFF, 0xFF, 0xFF);
 const COL_LOG_TEXT: COLORREF = rgb(0x33, 0x41, 0x55);
 const COL_LOG_TIME: COLORREF = rgb(0x94, 0xA3, 0xB8);
-const COL_LOG_BLUE: COLORREF = rgb(0x1D, 0x4E, 0xD8);
-const COL_LOG_GREEN: COLORREF = rgb(0x15, 0x80, 0x3D);
-const COL_LOG_AMBER: COLORREF = rgb(0xB4, 0x53, 0x09);
-const COL_LOG_RED: COLORREF = rgb(0xB9, 0x1C, 0x1C);
+const COL_LOG_BLUE: COLORREF = rgb(0x25, 0x63, 0xEB);
+const COL_LOG_GREEN: COLORREF = rgb(0x05, 0x96, 0x69);
+const COL_LOG_AMBER: COLORREF = rgb(0xD9, 0x77, 0x06);
+const COL_LOG_RED: COLORREF = rgb(0xDC, 0x26, 0x26);
 
 // ---------------------------------------------------------------- events & state
 
@@ -636,11 +642,11 @@ unsafe fn create_app_window_icon() -> HICON {
                             g_acc += 255.0;
                             b_acc += 255.0;
                         } else {
-                            // Subtle vertical graphite-ink gradient (#2A2A2F -> #18181B)
+                            // Clean vertical Royal Cobalt gradient (#3B82F6 -> #1D4ED8)
                             let t = (fy / sz as f32).clamp(0.0, 1.0);
-                            r_acc += 42.0 * (1.0 - t) + 24.0 * t;
-                            g_acc += 42.0 * (1.0 - t) + 24.0 * t;
-                            b_acc += 47.0 * (1.0 - t) + 27.0 * t;
+                            r_acc += 59.0 * (1.0 - t) + 29.0 * t;
+                            g_acc += 130.0 * (1.0 - t) + 78.0 * t;
+                            b_acc += 246.0 * (1.0 - t) + 216.0 * t;
                         }
                     }
                 }
@@ -2012,9 +2018,26 @@ impl AppState {
         FillRect(hdc, &RECT { left: sw - 1, top: 0, right: sw, bottom: h }, div_br);
         let _ = DeleteObject(div_br);
 
-        // Flat minimalist graphite-ink brand mark (no glossy sheen)
+        // Crisp Royal Cobalt brand mark with subtle smooth vertical gradient
         let badge = RECT { left: s(16), top: s(16), right: s(46), bottom: s(46) };
-        fill_round_rect(hdc, badge, s(14), COL_INK, None);
+        let clip = CreateRoundRectRgn(badge.left, badge.top, badge.right + 1, badge.bottom + 1, s(14), s(14));
+        SelectClipRgn(hdc, clip);
+        let bh = (badge.bottom - badge.top).max(1);
+        for row in 0..bh {
+            let t = row as f32 / (bh - 1).max(1) as f32;
+            let r = (0x3B as f32 * (1.0 - t) + 0x1D as f32 * t).round() as u8;
+            let g = (0x82 as f32 * (1.0 - t) + 0x4E as f32 * t).round() as u8;
+            let b = (0xF6 as f32 * (1.0 - t) + 0xD8 as f32 * t).round() as u8;
+            let br = CreateSolidBrush(rgb(r, g, b));
+            FillRect(
+                hdc,
+                &RECT { left: badge.left, top: badge.top + row, right: badge.right, bottom: badge.top + row + 1 },
+                br,
+            );
+            let _ = DeleteObject(br);
+        }
+        SelectClipRgn(hdc, None);
+        let _ = DeleteObject(clip);
         let bx = badge.left;
         let by = badge.top;
         let pts = [
@@ -2197,26 +2220,31 @@ impl AppState {
         };
         fill_round_rect(hdc, track, s(14), COL_SEG_TRACK, None);
 
-        // Quiet plain text counter (no noisy colored pill)
+        // Crisp soft-cobalt counter pill (neutral when 0, alert when invalid)
         let sel = self.selected_opt_count();
-        let cnt_txt = format!("已选 {sel} / {STEP_COUNT}");
+        let cnt_txt = format!("已选 {sel} / {STEP_COUNT} 项");
+        let pw = measure_text_w(hdc, &cnt_txt, self.fonts.small_bold) + s(20);
+        let prc = RECT {
+            left: self.layout.main_x + self.layout.main_w - pw,
+            top: self.layout.toolbar_y + s(3),
+            right: self.layout.main_x + self.layout.main_w,
+            bottom: self.layout.toolbar_y + self.layout.toolbar_h - s(3),
+        };
+        let (pbg, pfg) = if sel > 0 { (COL_ACCENT_SOFT, COL_INK_HOVER) } else { (COL_FAIL_BG, COL_FAIL_FG) };
+        fill_round_rect(hdc, prc, s(22), pbg, None);
         draw_rect_text(
             hdc,
             &cnt_txt,
-            RECT {
-                left: self.layout.main_x + s(220),
-                top: self.layout.toolbar_y,
-                right: self.layout.main_x + self.layout.main_w,
-                bottom: self.layout.toolbar_y + self.layout.toolbar_h,
-            },
-            self.fonts.small,
-            if sel > 0 { COL_TEXT_MUTED } else { COL_FAIL_FG },
-            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
+            prc,
+            self.fonts.small_bold,
+            pfg,
+            (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
         );
     }
 
     unsafe fn paint_opt_cards(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
+        let cat_accents = [COL_INK, COL_CAT_INDIGO, COL_CAT_TEAL, COL_CAT_SKY];
         let toggle_w = s(30);
         let exec_w = s(42);
         let pill_w = s(44);
@@ -2225,12 +2253,21 @@ impl AppState {
 
         for cat in 0..4 {
             let rc = self.layout.cards[cat];
-            // Clean floating section title above card (no colored dots)
+            // Clean floating section title with delicate cool-spectrum accent bar
             let hdr_top = rc.top - self.layout.card_hdr_h;
+            let bar_h = s(11);
+            let bar_y = hdr_top + ((rc.top - s(4) - hdr_top) - bar_h) / 2;
+            fill_round_rect(
+                hdc,
+                RECT { left: rc.left + s(4), top: bar_y, right: rc.left + s(7), bottom: bar_y + bar_h },
+                s(4),
+                cat_accents[cat],
+                None,
+            );
             draw_rect_text(
                 hdc,
                 CATEGORY_TITLES[cat],
-                RECT { left: rc.left + s(4), top: hdr_top, right: rc.right - s(56), bottom: rc.top - s(4) },
+                RECT { left: rc.left + s(13), top: hdr_top, right: rc.right - s(56), bottom: rc.top - s(4) },
                 self.fonts.small_bold,
                 COL_TEXT_SUB,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2342,7 +2379,7 @@ impl AppState {
         let cw = (rc.right - rc.left) / 4;
         let div_br = CreateSolidBrush(COL_ROW_DIV);
         let items = [
-            ("待执行", pending, COL_TEXT),
+            ("待执行", pending, if pending > 0 { COL_INK } else { COL_TEXT_MUTED }),
             ("已完成", ok, if ok > 0 { COL_OK_FG } else { COL_TEXT_MUTED }),
             ("已跳过", skip, if skip > 0 { COL_WARN_FG } else { COL_TEXT_MUTED }),
             ("需注意", issue, if issue > 0 { COL_FAIL_FG } else { COL_TEXT_MUTED }),
@@ -2383,7 +2420,7 @@ impl AppState {
         let s = |v: i32| sc(v, d);
         let cp = s(22);
 
-        // Top-left: BSOD Analyzer (flat hairline card, no shaded header or dots)
+        // Top-left: BSOD Analyzer (flat hairline card)
         let c1 = self.layout.tool_bsod_card;
         fill_round_rect(hdc, c1, s(20), COL_SURFACE, Some(COL_BORDER));
         draw_rect_text(
@@ -2403,13 +2440,13 @@ impl AppState {
             (DT_LEFT | DT_WORDBREAK).0,
         );
         let bs_rc = RECT { left: c1.left + cp, top: c1.top + s(102), right: c1.right - cp, bottom: c1.top + s(136) };
-        fill_round_rect(hdc, bs_rc, s(14), COL_BTN_SOFT, None);
+        fill_round_rect(hdc, bs_rc, s(14), COL_RUN_BG, None);
         draw_rect_text(
             hdc,
             &self.bsod_status,
             RECT { left: bs_rc.left + s(14), top: bs_rc.top, right: bs_rc.right - s(14), bottom: bs_rc.bottom },
-            self.fonts.small,
-            COL_TEXT_SUB,
+            self.fonts.small_bold,
+            COL_RUN_FG,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
 
@@ -2531,19 +2568,23 @@ impl AppState {
 
         let sel = self.selected_app_count();
         let inst = self.app_installed.iter().filter(|&&v| v).count();
-        let cnt_txt = format!("已选 {sel} / {APP_COUNT}  ·  已装 {inst}");
+        let cnt_txt = format!("已选 {sel} / {APP_COUNT} · 已装 {inst} 款");
+        let pw = measure_text_w(hdc, &cnt_txt, self.fonts.small_bold) + s(20);
+        let prc = RECT {
+            left: self.layout.main_x + self.layout.main_w - pw,
+            top: self.layout.toolbar_y + s(3),
+            right: self.layout.main_x + self.layout.main_w,
+            bottom: self.layout.toolbar_y + self.layout.toolbar_h - s(3),
+        };
+        let (pbg, pfg) = if sel > 0 { (COL_ACCENT_SOFT, COL_INK_HOVER) } else { (COL_BTN_SOFT, COL_TEXT_SUB) };
+        fill_round_rect(hdc, prc, s(22), pbg, None);
         draw_rect_text(
             hdc,
             &cnt_txt,
-            RECT {
-                left: self.layout.main_x + s(280),
-                top: self.layout.toolbar_y,
-                right: self.layout.main_x + self.layout.main_w,
-                bottom: self.layout.toolbar_y + self.layout.toolbar_h,
-            },
-            self.fonts.small,
-            COL_TEXT_MUTED,
-            (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
+            prc,
+            self.fonts.small_bold,
+            pfg,
+            (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
         );
     }
 
@@ -2717,7 +2758,7 @@ impl AppState {
         let d = self.dpi;
         let s = |v: i32| sc(v, d);
 
-        // Sidebar navigation items — calm soft neutral active pill, zero badge clutter
+        // Sidebar navigation items — soft sky-blue active pill with crisp left accent bar
         if (ID_NAV_OPT..=ID_NAV_LOGS).contains(&id) {
             let active = (id == ID_NAV_OPT && self.page == Page::Optimize)
                 || (id == ID_NAV_TOOLS && self.page == Page::Tools)
@@ -2726,20 +2767,29 @@ impl AppState {
             FillRect(dis.hDC, &rc, self.brushes.sidebar);
             if active {
                 fill_round_rect(dis.hDC, rc, s(14), COL_SIDEBAR_ACTIVE, None);
+                let bar_h = s(18);
+                let bar_y = rc.top + ((rc.bottom - rc.top) - bar_h) / 2;
+                fill_round_rect(
+                    dis.hDC,
+                    RECT { left: rc.left, top: bar_y, right: rc.left + s(3), bottom: bar_y + bar_h },
+                    s(4),
+                    COL_INK,
+                    None,
+                );
             } else if pressed {
                 fill_round_rect(dis.hDC, rc, s(14), COL_BTN_SOFT_HOVER, None);
             } else if hovered {
                 fill_round_rect(dis.hDC, rc, s(14), COL_SIDEBAR_HOVER, None);
             }
-            let fg = if active { COL_TEXT } else { COL_TEXT_SUB };
+            let fg = if active { COL_INK_HOVER } else { COL_TEXT_SUB };
             let icon_fg = if active { COL_INK } else { COL_TEXT_MUTED };
-            draw_nav_vector_icon(dis.hDC, id, rc.left + s(18), (rc.top + rc.bottom) / 2, d, icon_fg);
+            draw_nav_vector_icon(dis.hDC, id, rc.left + s(19), (rc.top + rc.bottom) / 2, d, icon_fg);
 
             let label = get_text(dis.hwndItem);
             draw_rect_text(
                 dis.hDC,
                 &label,
-                RECT { left: rc.left + s(36), top: rc.top, right: rc.right - s(24), bottom: rc.bottom },
+                RECT { left: rc.left + s(37), top: rc.top, right: rc.right - s(24), bottom: rc.bottom },
                 if active { self.fonts.body_bold } else { self.fonts.body },
                 fg,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2872,7 +2922,7 @@ impl AppState {
             let f = if id == ID_ONE_CLICK { self.fonts.cta } else { self.fonts.small_bold };
             let r = if id == ID_ONE_CLICK { s(16) } else { s(14) };
             if disabled {
-                (COL_BTN_SOFT_HOVER, COL_TEXT_MUTED, f, r)
+                (COL_BTN_DISABLED_BG, COL_BTN_DISABLED_TEXT, f, r)
             } else if pressed {
                 (COL_INK_PRESS, COL_SURFACE, f, r)
             } else if hovered {
@@ -2891,9 +2941,9 @@ impl AppState {
             if disabled {
                 (bg_col, COL_BTN_DISABLED_TEXT, self.fonts.small, r)
             } else if pressed {
-                (COL_BTN_SOFT_PRESS, COL_TEXT, self.fonts.small, r)
+                (COL_BTN_SOFT_PRESS, COL_INK_HOVER, self.fonts.small, r)
             } else if hovered {
-                (COL_BTN_SOFT, COL_TEXT, self.fonts.small, r)
+                (COL_ACCENT_SOFT, COL_INK_HOVER, self.fonts.small, r)
             } else {
                 (bg_col, COL_TEXT_MUTED, self.fonts.small, r)
             }
@@ -2902,21 +2952,21 @@ impl AppState {
             if disabled {
                 (COL_BTN_SOFT, COL_BTN_DISABLED_TEXT, self.fonts.small_bold, r)
             } else if pressed {
-                (COL_BTN_SOFT_PRESS, COL_TEXT, self.fonts.small_bold, r)
+                (COL_INK_PRESS, COL_SURFACE, self.fonts.small_bold, r)
             } else if hovered {
                 (COL_INK, COL_SURFACE, self.fonts.small_bold, r)
             } else {
-                (COL_BTN_SOFT, COL_TEXT, self.fonts.small_bold, r)
+                (COL_ACCENT_SOFT, COL_INK_HOVER, self.fonts.small_bold, r)
             }
         } else {
-            // Flat borderless soft-neutral secondary button
+            // Flat borderless cool-tinted secondary button
             let r = s(14);
             if disabled {
                 (COL_BTN_SOFT, COL_BTN_DISABLED_TEXT, self.fonts.small_bold, r)
             } else if pressed {
-                (COL_BTN_SOFT_PRESS, COL_TEXT, self.fonts.small_bold, r)
+                (COL_BTN_SOFT_PRESS, COL_INK_HOVER, self.fonts.small_bold, r)
             } else if hovered {
-                (COL_BTN_SOFT_HOVER, COL_TEXT, self.fonts.small_bold, r)
+                (COL_BTN_SOFT_HOVER, COL_INK_HOVER, self.fonts.small_bold, r)
             } else {
                 (COL_BTN_SOFT, COL_TEXT_SUB, self.fonts.small_bold, r)
             }
