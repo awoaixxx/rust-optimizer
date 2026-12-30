@@ -61,12 +61,12 @@ unsafe fn create_control(
         h,
         parent,
         HMENU(id as isize as *mut _),
-        Some(instance),
+        instance,
         None,
     )
     .unwrap_or_default();
     let font = GetStockObject(DEFAULT_GUI_FONT);
-    SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+    SendMessageW(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
     hwnd
 }
 
@@ -74,15 +74,15 @@ fn append_log(text: &str) {
     unsafe {
         if let Some(ui) = &*(&raw const UI) {
             let len = GetWindowTextLengthW(ui.log);
-            SendMessageW(ui.log, EM_SETSEL, Some(WPARAM(len as usize)), Some(LPARAM(len as isize)));
+            SendMessageW(ui.log, EM_SETSEL, WPARAM(len as usize), LPARAM(len as isize));
             let line = wide(&format!("{text}\r\n"));
             SendMessageW(
                 ui.log,
                 EM_REPLACESEL,
-                Some(WPARAM(0)),
-                Some(LPARAM(line.as_ptr() as isize)),
+                WPARAM(0),
+                LPARAM(line.as_ptr() as isize),
             );
-            SendMessageW(ui.log, WM_VSCROLL, Some(WPARAM(SB_BOTTOM.0 as usize)), None);
+            SendMessageW(ui.log, WM_VSCROLL, WPARAM(SB_BOTTOM.0 as usize), LPARAM(0));
         }
     }
 }
@@ -106,7 +106,7 @@ fn start_job(steps: Vec<usize>, nvidia_app: bool) {
 }
 
 unsafe fn is_checked(hwnd: HWND) -> bool {
-    SendMessageW(hwnd, BM_GETCHECK, None, None).0 == 1
+    SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -129,7 +129,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         ID_CHECK_BASE + i as i32,
                         instance,
                     );
-                    SendMessageW(checks[i], BM_SETCHECK, Some(WPARAM(1usize)), None);
+                    SendMessageW(checks[i], BM_SETCHECK, WPARAM(1), LPARAM(0));
                     create_control(
                         w!("BUTTON"),
                         "单独执行",
@@ -157,7 +157,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             ID_NVIDIA_APP,
                             instance,
                         );
-                        SendMessageW(nv, BM_SETCHECK, Some(WPARAM(1usize)), None);
+                        SendMessageW(nv, BM_SETCHECK, WPARAM(1), LPARAM(0));
                         UI = Some(Ui { checks, nvidia_app: nv, log: HWND::default() });
                         y += 26;
                     }
@@ -265,7 +265,7 @@ fn main() {
             800,
             HWND::default(),
             HMENU::default(),
-            Some(instance),
+            instance,
             None,
         )
         .unwrap_or_default();
