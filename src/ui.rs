@@ -15,7 +15,8 @@ use std::sync::{Mutex, OnceLock};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
@@ -25,7 +26,7 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BACKGROUND_MODE, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
     DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC,
     HFONT, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, NULL_BRUSH, OPAQUE, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
@@ -126,66 +127,89 @@ const MIN_CLIENT_H: i32 = 626;
 const SIDEBAR_W: i32 = 148;
 const HEADER_H: i32 = 56;
 
-// ---------------------------------------------------------------- palette
+// ---------------------------------------------------------------- palette (Apple macOS HIG)
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
-const COL_BG: COLORREF = rgb(0xF3, 0xF5, 0xF8);
-const COL_SIDEBAR: COLORREF = rgb(0xF8, 0xFA, 0xFC);
+// Surfaces & labels
+const COL_BG: COLORREF = rgb(0xF5, 0xF5, 0xF7);
+const COL_SIDEBAR: COLORREF = rgb(0xEB, 0xEB, 0xEF);
+const COL_SIDEBAR_DIV: COLORREF = rgb(0xDC, 0xDC, 0xE1);
+const COL_SIDEBAR_HOVER: COLORREF = rgb(0xDF, 0xDF, 0xE5);
 const COL_SURFACE: COLORREF = rgb(0xFF, 0xFF, 0xFF);
-const COL_SURFACE_HDR: COLORREF = rgb(0xFA, 0xFB, 0xFD);
-const COL_BORDER: COLORREF = rgb(0xDF, 0xE4, 0xEC);
-const COL_DIVIDER: COLORREF = rgb(0xEB, 0xEF, 0xF5);
-const COL_TEXT: COLORREF = rgb(0x18, 0x1C, 0x24);
-const COL_TEXT_SUB: COLORREF = rgb(0x5B, 0x65, 0x74);
-const COL_TEXT_MUTED: COLORREF = rgb(0x84, 0x90, 0xA0);
+const COL_SURFACE_HDR: COLORREF = rgb(0xFA, 0xFA, 0xFC);
+const COL_BORDER: COLORREF = rgb(0xE5, 0xE5, 0xEA);
+const COL_DIVIDER: COLORREF = rgb(0xEC, 0xEC, 0xF0);
+const COL_ROW_DIV: COLORREF = rgb(0xF0, 0xF0, 0xF4);
+const COL_TEXT: COLORREF = rgb(0x1D, 0x1D, 0x1F);
+const COL_TEXT_SUB: COLORREF = rgb(0x6E, 0x6E, 0x73);
+const COL_TEXT_MUTED: COLORREF = rgb(0x8E, 0x8E, 0x93);
 
-const COL_ACCENT: COLORREF = rgb(0x00, 0x67, 0xC0);
-const COL_ACCENT_HOVER: COLORREF = rgb(0x00, 0x58, 0xA8);
-const COL_ACCENT_PRESS: COLORREF = rgb(0x00, 0x48, 0x8A);
-const COL_ACCENT_SOFT: COLORREF = rgb(0xEB, 0xF3, 0xFC);
-const COL_ACCENT_DISABLED: COLORREF = rgb(0xA6, 0xB8, 0xCC);
-const COL_ACCENT_SHIMMER: COLORREF = rgb(0x58, 0xA6, 0xFF);
+// Apple System Blue
+const COL_ACCENT: COLORREF = rgb(0x00, 0x7A, 0xFF);
+const COL_ACCENT_HOVER: COLORREF = rgb(0x00, 0x66, 0xD6);
+const COL_ACCENT_PRESS: COLORREF = rgb(0x00, 0x51, 0xB3);
+const COL_ACCENT_SOFT: COLORREF = rgb(0xE8, 0xF2, 0xFF);
+const COL_ACCENT_DISABLED: COLORREF = rgb(0x99, 0xC8, 0xFF);
+const COL_ACCENT_SHIMMER: COLORREF = rgb(0x64, 0xB5, 0xFF);
+const COL_ACCENT_SHEEN: COLORREF = rgb(0x2E, 0x96, 0xFF);
 
+// Standard macOS push buttons
 const COL_BTN_BG: COLORREF = rgb(0xFF, 0xFF, 0xFF);
-const COL_BTN_HOVER: COLORREF = rgb(0xEE, 0xF3, 0xF9);
-const COL_BTN_PRESS: COLORREF = rgb(0xE1, 0xE9, 0xF3);
-const COL_BTN_BORDER: COLORREF = rgb(0xD2, 0xD9, 0xE3);
-const COL_BTN_BORDER_HOVER: COLORREF = rgb(0xAE, 0xBE, 0xD3);
-const COL_BTN_DISABLED_TEXT: COLORREF = rgb(0xA3, 0xAD, 0xBA);
+const COL_BTN_HOVER: COLORREF = rgb(0xF2, 0xF2, 0xF7);
+const COL_BTN_PRESS: COLORREF = rgb(0xE5, 0xE5, 0xEA);
+const COL_BTN_BORDER: COLORREF = rgb(0xD1, 0xD1, 0xD6);
+const COL_BTN_BORDER_HOVER: COLORREF = rgb(0xB8, 0xB8, 0xBF);
+const COL_BTN_DISABLED_TEXT: COLORREF = rgb(0xAE, 0xAE, 0xB2);
 
-const COL_DANGER_BG: COLORREF = rgb(0xFC, 0xE8, 0xE6);
-const COL_DANGER_HOVER: COLORREF = rgb(0xF8, 0xD2, 0xCE);
-const COL_DANGER_FG: COLORREF = rgb(0xC5, 0x22, 0x1F);
-const COL_DANGER_BORDER: COLORREF = rgb(0xF1, 0xBC, 0xB7);
+// Destructive (Apple System Red)
+const COL_DANGER_BG: COLORREF = rgb(0xFD, 0xEC, 0xEC);
+const COL_DANGER_HOVER: COLORREF = rgb(0xFA, 0xD6, 0xD6);
+const COL_DANGER_FG: COLORREF = rgb(0xD7, 0x00, 0x15);
+const COL_DANGER_BORDER: COLORREF = rgb(0xF5, 0xBF, 0xC4);
 
-const COL_TRACK: COLORREF = rgb(0xE6, 0xEA, 0xF1);
-const COL_GUIDE: COLORREF = rgb(0xCB, 0xD5, 0xE1);
+const COL_TRACK: COLORREF = rgb(0xE5, 0xE5, 0xEA);
+const COL_GUIDE: COLORREF = rgb(0xD1, 0xD1, 0xD6);
 
-const COL_IDLE_BG: COLORREF = rgb(0xF0, 0xF2, 0xF6);
-const COL_IDLE_FG: COLORREF = rgb(0x64, 0x70, 0x81);
-const COL_QUEUE_BG: COLORREF = rgb(0xEE, 0xF2, 0xF7);
-const COL_QUEUE_FG: COLORREF = rgb(0x47, 0x55, 0x69);
-const COL_RUN_BG: COLORREF = rgb(0xE8, 0xF2, 0xFD);
-const COL_RUN_FG: COLORREF = rgb(0x00, 0x60, 0xB8);
-const COL_OK_BG: COLORREF = rgb(0xE6, 0xF4, 0xEA);
-const COL_OK_FG: COLORREF = rgb(0x13, 0x73, 0x33);
-const COL_OK_BORDER: COLORREF = rgb(0xC5, 0xE3, 0xCF);
-const COL_WARN_BG: COLORREF = rgb(0xFE, 0xF5, 0xDC);
-const COL_WARN_FG: COLORREF = rgb(0x9A, 0x5B, 0x00);
-const COL_WARN_BORDER: COLORREF = rgb(0xF0, 0xDC, 0xA2);
-const COL_FAIL_BG: COLORREF = rgb(0xFC, 0xE8, 0xE6);
-const COL_FAIL_FG: COLORREF = rgb(0xC5, 0x22, 0x1F);
+// Semantic pills
+const COL_IDLE_BG: COLORREF = rgb(0xF2, 0xF2, 0xF7);
+const COL_IDLE_FG: COLORREF = rgb(0x63, 0x63, 0x66);
+const COL_QUEUE_BG: COLORREF = rgb(0xEE, 0xF2, 0xF8);
+const COL_QUEUE_FG: COLORREF = rgb(0x48, 0x48, 0x4A);
+const COL_RUN_BG: COLORREF = rgb(0xE8, 0xF2, 0xFF);
+const COL_RUN_FG: COLORREF = rgb(0x00, 0x66, 0xD6);
+const COL_OK_BG: COLORREF = rgb(0xE8, 0xF8, 0xEE);
+const COL_OK_FG: COLORREF = rgb(0x1B, 0x87, 0x3F);
+const COL_OK_BORDER: COLORREF = rgb(0xBC, 0xE8, 0xC9);
+const COL_DOT_GREEN: COLORREF = rgb(0x34, 0xC7, 0x59);
+const COL_WARN_BG: COLORREF = rgb(0xFF, 0xF4, 0xE5);
+const COL_WARN_FG: COLORREF = rgb(0xB2, 0x50, 0x00);
+const COL_WARN_BORDER: COLORREF = rgb(0xF7, 0xD9, 0xA8);
+const COL_FAIL_BG: COLORREF = rgb(0xFD, 0xEC, 0xEC);
+const COL_FAIL_FG: COLORREF = rgb(0xD7, 0x00, 0x15);
 
-const COL_LOG_BG: COLORREF = rgb(0x16, 0x1B, 0x22);
-const COL_LOG_TEXT: COLORREF = rgb(0xD6, 0xDC, 0xE5);
-const COL_LOG_TIME: COLORREF = rgb(0x76, 0x83, 0x90);
-const COL_LOG_BLUE: COLORREF = rgb(0x6C, 0xB6, 0xFF);
-const COL_LOG_GREEN: COLORREF = rgb(0x57, 0xAB, 0x5A);
-const COL_LOG_AMBER: COLORREF = rgb(0xE3, 0xB3, 0x41);
-const COL_LOG_RED: COLORREF = rgb(0xFF, 0x7B, 0x72);
+// macOS Dark Terminal / Xcode console
+const COL_LOG_BG: COLORREF = rgb(0x1C, 0x1C, 0x1E);
+const COL_LOG_HDR: COLORREF = rgb(0x2C, 0x2C, 0x2E);
+const COL_LOG_BORDER: COLORREF = rgb(0x3A, 0x3A, 0x3C);
+const COL_LOG_BTN_BG: COLORREF = rgb(0x3A, 0x3A, 0x3C);
+const COL_LOG_BTN_HOVER: COLORREF = rgb(0x48, 0x48, 0x4A);
+const COL_LOG_BTN_PRESS: COLORREF = rgb(0x54, 0x54, 0x58);
+const COL_LOG_BTN_BORDER: COLORREF = rgb(0x4E, 0x4E, 0x52);
+const COL_LOG_TEXT: COLORREF = rgb(0xE5, 0xE5, 0xEA);
+const COL_LOG_TIME: COLORREF = rgb(0x8E, 0x8E, 0x93);
+const COL_LOG_BLUE: COLORREF = rgb(0x64, 0xD2, 0xFF);
+const COL_LOG_GREEN: COLORREF = rgb(0x30, 0xD1, 0x58);
+const COL_LOG_AMBER: COLORREF = rgb(0xFF, 0xD6, 0x0A);
+const COL_LOG_RED: COLORREF = rgb(0xFF, 0x45, 0x3A);
+
+// Classic macOS window control dots
+const COL_TRAFFIC_RED: COLORREF = rgb(0xFF, 0x5F, 0x57);
+const COL_TRAFFIC_YELLOW: COLORREF = rgb(0xFE, 0xBC, 0x2E);
+const COL_TRAFFIC_GREEN: COLORREF = rgb(0x28, 0xC8, 0x40);
+const COL_NVIDIA_GREEN: COLORREF = rgb(0x5A, 0xB8, 0x00);
 
 // ---------------------------------------------------------------- events & state
 
@@ -260,13 +284,13 @@ impl Fonts {
         let ui = w!("Microsoft YaHei UI");
         let mono = w!("Consolas");
         Self {
-            title: mk(13.0, FW_BOLD.0 as i32, ui),
-            section: mk(9.5, FW_BOLD.0 as i32, ui),
+            title: mk(14.0, FW_SEMIBOLD.0 as i32, ui),
+            section: mk(10.0, FW_SEMIBOLD.0 as i32, ui),
             body: mk(9.0, FW_NORMAL.0 as i32, ui),
             body_bold: mk(9.0, FW_SEMIBOLD.0 as i32, ui),
             small: mk(8.0, FW_NORMAL.0 as i32, ui),
             small_bold: mk(8.0, FW_SEMIBOLD.0 as i32, ui),
-            cta: mk(10.0, FW_SEMIBOLD.0 as i32, ui),
+            cta: mk(9.5, FW_SEMIBOLD.0 as i32, ui),
             log: mk(8.5, FW_NORMAL.0 as i32, mono),
         }
     }
@@ -296,6 +320,7 @@ struct Brushes {
     surface: HBRUSH,
     accent_soft: HBRUSH,
     log_bg: HBRUSH,
+    log_hdr: HBRUSH,
 }
 
 impl Brushes {
@@ -306,6 +331,7 @@ impl Brushes {
             surface: CreateSolidBrush(COL_SURFACE),
             accent_soft: CreateSolidBrush(COL_ACCENT_SOFT),
             log_bg: CreateSolidBrush(COL_LOG_BG),
+            log_hdr: CreateSolidBrush(COL_LOG_HDR),
         }
     }
     unsafe fn destroy(&mut self) {
@@ -315,6 +341,7 @@ impl Brushes {
             &mut self.surface,
             &mut self.accent_soft,
             &mut self.log_bg,
+            &mut self.log_hdr,
         ] {
             if !b.is_invalid() {
                 let _ = DeleteObject(*b);
@@ -597,8 +624,17 @@ unsafe fn fill_round_rect(
     let _ = DeleteObject(brush);
 }
 
-unsafe fn draw_card_frame(hdc: HDC, rc: RECT, radius: i32, hdr_h: i32, hdr_col: COLORREF, body_col: COLORREF, div_col: COLORREF) {
-    fill_round_rect(hdc, rc, radius, body_col, Some(COL_BORDER));
+unsafe fn draw_card_frame(
+    hdc: HDC,
+    rc: RECT,
+    radius: i32,
+    hdr_h: i32,
+    hdr_col: COLORREF,
+    body_col: COLORREF,
+    div_col: COLORREF,
+    border_col: COLORREF,
+) {
+    fill_round_rect(hdc, rc, radius, body_col, Some(border_col));
     if hdr_h > 0 {
         let clip = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, radius, radius);
         SelectClipRgn(hdc, clip);
@@ -629,7 +665,7 @@ unsafe fn draw_card_frame(hdc: HDC, rc: RECT, radius: i32, hdr_h: i32, hdr_col: 
         SelectClipRgn(hdc, None);
         let _ = DeleteObject(clip);
 
-        let pen = CreatePen(PS_SOLID, 1, COL_BORDER);
+        let pen = CreatePen(PS_SOLID, 1, border_col);
         let op = SelectObject(hdc, pen);
         let nb = SelectObject(hdc, windows::Win32::Graphics::Gdi::GetStockObject(NULL_BRUSH));
         let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
@@ -637,6 +673,17 @@ unsafe fn draw_card_frame(hdc: HDC, rc: RECT, radius: i32, hdr_h: i32, hdr_col: 
         SelectObject(hdc, op);
         let _ = DeleteObject(pen);
     }
+}
+
+unsafe fn fill_dot(hdc: HDC, cx: i32, cy: i32, diam: i32, color: COLORREF) {
+    let half = diam / 2;
+    let rc = RECT {
+        left: cx - half,
+        top: cy - half,
+        right: cx - half + diam,
+        bottom: cy - half + diam,
+    };
+    fill_round_rect(hdc, rc, diam, color, None);
 }
 
 unsafe fn draw_rect_text(
@@ -1643,14 +1690,21 @@ impl AppState {
         let sw = self.layout.sidebar_w;
         FillRect(hdc, &RECT { left: 0, top: 0, right: sw, bottom: h }, self.brushes.sidebar);
 
-        // Right hairline divider
-        let div_br = CreateSolidBrush(COL_BORDER);
+        // Crisp macOS hairline separator
+        let div_br = CreateSolidBrush(COL_SIDEBAR_DIV);
         FillRect(hdc, &RECT { left: sw - 1, top: 0, right: sw, bottom: h }, div_br);
         let _ = DeleteObject(div_br);
 
-        // Brand badge + name
-        let badge = RECT { left: s(14), top: s(14), right: s(44), bottom: s(44) };
-        fill_round_rect(hdc, badge, s(8), COL_ACCENT, None);
+        // App icon squircle with subtle top sheen
+        let badge = RECT { left: s(12), top: s(12), right: s(42), bottom: s(42) };
+        fill_round_rect(hdc, badge, s(15), COL_ACCENT, Some(COL_ACCENT_HOVER));
+        let sheen = RECT {
+            left: badge.left + s(3),
+            top: badge.top + s(2),
+            right: badge.right - s(3),
+            bottom: badge.top + s(13),
+        };
+        fill_round_rect(hdc, sheen, s(9), COL_ACCENT_SHEEN, None);
         let bx = badge.left;
         let by = badge.top;
         let pts = [
@@ -1674,7 +1728,7 @@ impl AppState {
         draw_rect_text(
             hdc,
             "一键优化",
-            RECT { left: s(52), top: s(13), right: sw - s(6), bottom: s(31) },
+            RECT { left: s(50), top: s(11), right: sw - s(6), bottom: s(29) },
             self.fonts.body_bold,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -1682,27 +1736,37 @@ impl AppState {
         draw_rect_text(
             hdc,
             &format!("v{APP_VERSION}"),
-            RECT { left: s(52), top: s(29), right: sw - s(6), bottom: s(44) },
+            RECT { left: s(50), top: s(28), right: sw - s(6), bottom: s(42) },
             self.fonts.small,
             COL_TEXT_MUTED,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
 
-        // Bottom admin status pill
-        let foot_y = h - s(32);
-        fill_round_rect(
+        // macOS-style quiet sidebar section label
+        draw_rect_text(
             hdc,
-            RECT { left: s(14), top: foot_y + s(6), right: s(22), bottom: foot_y + s(14) },
-            s(8),
-            COL_LOG_GREEN,
-            None,
+            "功能导航",
+            RECT { left: s(16), top: s(50), right: sw - s(10), bottom: s(67) },
+            self.fonts.small_bold,
+            COL_TEXT_MUTED,
+            (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
+
+        // Bottom frosted admin status capsule
+        let foot_rc = RECT {
+            left: s(12),
+            top: h - s(38),
+            right: sw - s(12),
+            bottom: h - s(14),
+        };
+        fill_round_rect(hdc, foot_rc, s(24), COL_SURFACE, Some(COL_SIDEBAR_DIV));
+        fill_dot(hdc, foot_rc.left + s(14), (foot_rc.top + foot_rc.bottom) / 2, s(7), COL_DOT_GREEN);
         draw_rect_text(
             hdc,
             "管理员模式",
-            RECT { left: s(27), top: foot_y, right: sw - s(8), bottom: foot_y + s(20) },
+            RECT { left: foot_rc.left + s(24), top: foot_rc.top, right: foot_rc.right - s(8), bottom: foot_rc.bottom },
             self.fonts.small_bold,
-            COL_OK_FG,
+            COL_TEXT_SUB,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
         );
     }
@@ -1711,7 +1775,8 @@ impl AppState {
         let s = |v: i32| sc(v, d);
         let sx = self.layout.sidebar_w;
         let hh = self.layout.header_h;
-        FillRect(hdc, &RECT { left: sx, top: 0, right: w, bottom: hh }, self.brushes.surface);
+        // Unified macOS canvas header (seamless with page background)
+        FillRect(hdc, &RECT { left: sx, top: 0, right: w, bottom: hh }, self.brushes.bg);
 
         let div_br = CreateSolidBrush(COL_BORDER);
         FillRect(hdc, &RECT { left: sx, top: hh - 1, right: w, bottom: hh }, div_br);
@@ -1732,12 +1797,12 @@ impl AppState {
                 "NVIDIA / 系统诊断",
                 COL_ACCENT_SOFT,
                 COL_ACCENT,
-                COL_BORDER,
+                rgb(0xC5, 0xDE, 0xFF),
             ),
             Page::Apps => (
-                "官方软件下载安装",
-                "14 款常用装机软件直连官方源下载，含专属品牌图标",
-                "官方直链 / 官网兜底",
+                "软件安装",
+                "14 款常用装机软件直连官方源 / 商店源安装，含品牌图标",
+                "官方直链 + winget",
                 COL_OK_BG,
                 COL_OK_FG,
                 COL_OK_BORDER,
@@ -1747,7 +1812,7 @@ impl AppState {
         draw_rect_text(
             hdc,
             title,
-            RECT { left: sx + s(16), top: s(9), right: w - s(200), bottom: s(31) },
+            RECT { left: sx + s(18), top: s(7), right: w - s(200), bottom: s(32) },
             self.fonts.title,
             COL_TEXT,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -1755,15 +1820,15 @@ impl AppState {
         draw_rect_text(
             hdc,
             sub,
-            RECT { left: sx + s(16), top: s(31), right: w - s(200), bottom: s(48) },
+            RECT { left: sx + s(18), top: s(31), right: w - s(200), bottom: s(49) },
             self.fonts.small,
             COL_TEXT_SUB,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
 
-        let pw = measure_text_w(hdc, pill, self.fonts.small_bold) + s(18);
-        let prc = RECT { left: w - s(14) - pw, top: s(16), right: w - s(14), bottom: s(40) };
-        fill_round_rect(hdc, prc, s(12), pbg, Some(pbd));
+        let pw = measure_text_w(hdc, pill, self.fonts.small_bold) + s(20);
+        let prc = RECT { left: w - s(16) - pw, top: s(17), right: w - s(16), bottom: s(39) };
+        fill_round_rect(hdc, prc, s(22), pbg, Some(pbd));
         draw_rect_text(hdc, pill, prc, self.fonts.small_bold, pfg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
     }
 
@@ -1795,28 +1860,18 @@ impl AppState {
         let pill_h = s(17);
         let hint_w = s(106);
         let inner_x = s(12);
+        let cat_dots = [COL_ACCENT, rgb(0x58, 0x56, 0xD6), rgb(0xFF, 0x95, 0x00), COL_DOT_GREEN];
 
         for (cat, &cnt) in counts.iter().enumerate() {
             let rc = self.layout.cards[cat];
-            draw_card_frame(hdc, rc, s(10), self.layout.card_hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER);
+            draw_card_frame(hdc, rc, s(18), self.layout.card_hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER, COL_BORDER);
 
-            fill_round_rect(
-                hdc,
-                RECT {
-                    left: rc.left + s(12),
-                    top: rc.top + s(6),
-                    right: rc.left + s(15),
-                    bottom: rc.top + self.layout.card_hdr_h - s(6),
-                },
-                s(2),
-                COL_ACCENT,
-                None,
-            );
+            fill_dot(hdc, rc.left + s(15), rc.top + self.layout.card_hdr_h / 2, s(7), cat_dots[cat]);
             draw_rect_text(
                 hdc,
                 CATEGORY_TITLES[cat],
                 RECT {
-                    left: rc.left + s(21),
+                    left: rc.left + s(25),
                     top: rc.top,
                     right: rc.right - s(60),
                     bottom: rc.top + self.layout.card_hdr_h,
@@ -1839,11 +1894,32 @@ impl AppState {
                 (DT_RIGHT | DT_VCENTER | DT_SINGLELINE).0,
             );
 
-            for (i, _) in STEP_META.iter().enumerate().filter(|(_, m)| m.category == cat) {
+            let items: Vec<usize> = STEP_META
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.category == cat)
+                .map(|(i, _)| i)
+                .collect();
+            let row_div_br = CreateSolidBrush(COL_ROW_DIV);
+
+            for (pos, &i) in items.iter().enumerate() {
                 let row = self.layout.row_rects[i];
                 if self.states[i] == StepState::Running {
-                    fill_round_rect(hdc, row, s(5), COL_ACCENT_SOFT, None);
+                    fill_round_rect(hdc, row, s(10), COL_ACCENT_SOFT, None);
+                } else if pos > 0 {
+                    // Subtle iOS/macOS Inset Grouped row separator
+                    FillRect(
+                        hdc,
+                        &RECT {
+                            left: rc.left + s(14),
+                            top: row.top,
+                            right: rc.right - s(14),
+                            bottom: row.top + 1,
+                        },
+                        row_div_br,
+                    );
                 }
+
                 let btn_x = rc.right - inner_x - btn_w;
                 let pill_left = btn_x - s(8) - pill_w;
                 let hint_right = pill_left - s(8);
@@ -1867,7 +1943,7 @@ impl AppState {
                 };
                 let pill_y = row.top + ((row.bottom - row.top) - pill_h) / 2;
                 let pill_rc = RECT { left: pill_left, top: pill_y, right: pill_left + pill_w, bottom: pill_y + pill_h };
-                fill_round_rect(hdc, pill_rc, s(9), bg, None);
+                fill_round_rect(hdc, pill_rc, pill_h, bg, None);
                 draw_rect_text(hdc, label, pill_rc, self.fonts.small_bold, fg, (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0);
 
                 if i == 11 {
@@ -1883,6 +1959,7 @@ impl AppState {
                     let _ = DeleteObject(pen);
                 }
             }
+            let _ = DeleteObject(row_div_br);
         }
     }
 
@@ -1893,9 +1970,9 @@ impl AppState {
 
         // Card 1: BSOD Analyzer
         let c1 = self.layout.tool_bsod_card;
-        draw_card_frame(hdc, c1, s(10), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER);
-        fill_round_rect(hdc, RECT { left: c1.left + cp, top: c1.top + s(8), right: c1.left + cp + s(3), bottom: c1.top + hdr_h - s(8) }, s(2), COL_FAIL_FG, None);
-        draw_rect_text(hdc, "蓝屏分析（Minidump / 事件日志）", RECT { left: c1.left + cp + s(9), top: c1.top, right: c1.right - cp, bottom: c1.top + hdr_h }, self.fonts.body_bold, COL_TEXT, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
+        draw_card_frame(hdc, c1, s(18), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER, COL_BORDER);
+        fill_dot(hdc, c1.left + cp + s(4), c1.top + hdr_h / 2, s(8), COL_TRAFFIC_RED);
+        draw_rect_text(hdc, "蓝屏分析（Minidump / 事件日志）", RECT { left: c1.left + cp + s(14), top: c1.top, right: c1.right - cp, bottom: c1.top + hdr_h }, self.fonts.body_bold, COL_TEXT, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
         draw_rect_text(
             hdc,
             "扫描 %SystemRoot%\\Minidump、MEMORY.DMP 与 BugCheck 1001 事件，匹配常见停止代码排查建议。",
@@ -1915,9 +1992,9 @@ impl AppState {
 
         // Card 2: NVIDIA App Video Recording Path Migration
         let c2 = self.layout.tool_rec_card;
-        draw_card_frame(hdc, c2, s(10), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER);
-        fill_round_rect(hdc, RECT { left: c2.left + cp, top: c2.top + s(8), right: c2.left + cp + s(3), bottom: c2.top + hdr_h - s(8) }, s(2), rgb(0x76, 0xB9, 0x00), None);
-        draw_rect_text(hdc, "NVIDIA App 视频录制路径迁移", RECT { left: c2.left + cp + s(9), top: c2.top, right: c2.right - cp, bottom: c2.top + hdr_h }, self.fonts.body_bold, COL_TEXT, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
+        draw_card_frame(hdc, c2, s(18), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER, COL_BORDER);
+        fill_dot(hdc, c2.left + cp + s(4), c2.top + hdr_h / 2, s(8), COL_NVIDIA_GREEN);
+        draw_rect_text(hdc, "NVIDIA App 视频录制路径迁移", RECT { left: c2.left + cp + s(14), top: c2.top, right: c2.right - cp, bottom: c2.top + hdr_h }, self.fonts.body_bold, COL_TEXT, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
         draw_rect_text(
             hdc,
             &format!("当前路径：{}", self.rec_current_path),
@@ -1929,9 +2006,9 @@ impl AppState {
 
         // Card 3: NVIDIA Overlay per-app toggle (nvidiaProfileInspector)
         let c3 = self.layout.tool_npi_card;
-        draw_card_frame(hdc, c3, s(10), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER);
-        fill_round_rect(hdc, RECT { left: c3.left + cp, top: c3.top + s(8), right: c3.left + cp + s(3), bottom: c3.top + hdr_h - s(8) }, s(2), rgb(0x76, 0xB9, 0x00), None);
-        draw_rect_text(hdc, "NVIDIA 覆盖层按程序开关（nvidiaProfileInspector）", RECT { left: c3.left + cp + s(9), top: c3.top, right: c3.right - cp, bottom: c3.top + hdr_h }, self.fonts.body_bold, COL_TEXT, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
+        draw_card_frame(hdc, c3, s(18), hdr_h, COL_SURFACE_HDR, COL_SURFACE, COL_DIVIDER, COL_BORDER);
+        fill_dot(hdc, c3.left + cp + s(4), c3.top + hdr_h / 2, s(8), COL_NVIDIA_GREEN);
+        draw_rect_text(hdc, "NVIDIA 覆盖层按程序开关（nvidiaProfileInspector）", RECT { left: c3.left + cp + s(14), top: c3.top, right: c3.right - cp, bottom: c3.top + hdr_h }, self.fonts.body_bold, COL_TEXT, (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0);
 
         let (npi_txt, npi_col) = if self.npi_ready {
             ("NPI 状态：已内置就绪（离线可用 · v3.0.2.1 · 合并写入 0x809D5F60）", COL_OK_FG)
@@ -1984,9 +2061,9 @@ impl AppState {
             fill_round_rect(
                 hdc,
                 rc,
-                s(8),
+                s(18),
                 COL_SURFACE,
-                Some(if checked { COL_BTN_BORDER_HOVER } else { COL_BORDER }),
+                Some(if checked { COL_ACCENT } else { COL_BORDER }),
             );
 
             let ix = rc.left + s(32);
@@ -2003,31 +2080,39 @@ impl AppState {
                 COL_TEXT,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
             );
-            let sub_text = if self.app_installed[i] {
-                "已安装"
+            if self.app_installed[i] {
+                let prc = RECT {
+                    left: tx,
+                    top: rc.top + s(32),
+                    right: (tx + s(46)).min(tr),
+                    bottom: rc.top + s(48),
+                };
+                fill_round_rect(hdc, prc, s(16), COL_OK_BG, None);
+                draw_rect_text(
+                    hdc,
+                    "已安装",
+                    prc,
+                    self.fonts.small_bold,
+                    COL_OK_FG,
+                    (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
+                );
             } else {
-                app.tag
-            };
-            let sub_col = if self.app_installed[i] {
-                COL_OK_FG
-            } else {
-                COL_TEXT_MUTED
-            };
-            draw_rect_text(
-                hdc,
-                sub_text,
-                RECT { left: tx, top: rc.top + s(30), right: tr, bottom: rc.top + s(48) },
-                self.fonts.small,
-                sub_col,
-                (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
-            );
+                draw_rect_text(
+                    hdc,
+                    app.tag,
+                    RECT { left: tx, top: rc.top + s(30), right: tr, bottom: rc.top + s(48) },
+                    self.fonts.small,
+                    COL_TEXT_MUTED,
+                    (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
+                );
+            }
         }
     }
 
     unsafe fn paint_action_card(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
         let rc = self.layout.action_card;
-        fill_round_rect(hdc, rc, s(10), COL_SURFACE, Some(COL_BORDER));
+        fill_round_rect(hdc, rc, s(18), COL_SURFACE, Some(COL_BORDER));
         let pad = s(14);
 
         let (ok, skip, issue) = self.summary_counts();
@@ -2062,7 +2147,7 @@ impl AppState {
         draw_rect_text(
             hdc,
             &headline,
-            RECT { left: rc.left + pad, top: rc.top + s(14), right: rc.right - s(64), bottom: rc.top + s(36) },
+            RECT { left: rc.left + pad, top: rc.top + s(13), right: rc.right - s(64), bottom: rc.top + s(35) },
             self.fonts.section,
             headline_color,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
@@ -2070,7 +2155,7 @@ impl AppState {
         draw_rect_text(
             hdc,
             &format!("{pct}%"),
-            RECT { left: rc.right - s(64), top: rc.top + s(14), right: rc.right - pad, bottom: rc.top + s(36) },
+            RECT { left: rc.right - s(64), top: rc.top + s(13), right: rc.right - pad, bottom: rc.top + s(35) },
             self.fonts.section,
             if pct == 100 && issue == 0 {
                 COL_OK_FG
@@ -2098,19 +2183,20 @@ impl AppState {
         draw_rect_text(
             hdc,
             &stats,
-            RECT { left: rc.left + pad, top: rc.top + s(36), right: rc.right - pad, bottom: rc.top + s(54) },
+            RECT { left: rc.left + pad, top: rc.top + s(35), right: rc.right - pad, bottom: rc.top + s(53) },
             self.fonts.small,
             COL_TEXT_SUB,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
         );
 
         let tr = self.layout.progress_rect;
-        fill_round_rect(hdc, tr, s(4), COL_TRACK, None);
+        let cap = (tr.bottom - tr.top).max(s(8));
+        fill_round_rect(hdc, tr, cap, COL_TRACK, None);
         let tw = tr.right - tr.left;
         let bar_color = if issue > 0 && !self.running && self.job_total > 0 && self.job_done == self.job_total {
             COL_WARN_FG
         } else if !self.running && self.job_total > 0 && self.job_done == self.job_total {
-            COL_OK_FG
+            COL_DOT_GREEN
         } else {
             COL_ACCENT
         };
@@ -2118,57 +2204,61 @@ impl AppState {
             let base = if self.job_total > 0 { self.job_done as f32 / self.job_total as f32 } else { 0.0 };
             let fw = (tw as f32 * (base + 0.08 / self.job_total.max(1) as f32)).round() as i32;
             let fw = fw.clamp(s(14), tw);
-            fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, s(4), bar_color, None);
+            fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, cap, bar_color, None);
             let band = s(48).min(tw / 3);
             let span = (tw + band).max(1);
             let off = (self.anim_tick * s(6)) % span;
             let sl = (tr.left + off - band).max(tr.left);
             let sr = (tr.left + off).min(tr.right);
             if sr > sl + s(4) {
-                fill_round_rect(hdc, RECT { left: sl, top: tr.top, right: sr, bottom: tr.bottom }, s(4), COL_ACCENT_SHIMMER, None);
+                fill_round_rect(hdc, RECT { left: sl, top: tr.top, right: sr, bottom: tr.bottom }, cap, COL_ACCENT_SHIMMER, None);
             }
         } else if self.job_total > 0 && self.job_done > 0 {
             let fw = ((tw * self.job_done as i32) / self.job_total as i32).clamp(s(8), tw);
-            fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, s(4), bar_color, None);
+            fill_round_rect(hdc, RECT { left: tr.left, top: tr.top, right: tr.left + fw, bottom: tr.bottom }, cap, bar_color, None);
         }
     }
 
     unsafe fn paint_log_card(&self, hdc: HDC, d: u32) {
         let s = |v: i32| sc(v, d);
         let rc = self.layout.log_card;
-        draw_card_frame(hdc, rc, s(10), self.layout.log_hdr_h, COL_SURFACE, COL_LOG_BG, COL_BORDER);
-
-        fill_round_rect(
+        // Authentic macOS dark Terminal / Xcode console chrome
+        draw_card_frame(
             hdc,
-            RECT {
-                left: rc.left + s(12),
-                top: rc.top + (self.layout.log_hdr_h - s(8)) / 2,
-                right: rc.left + s(20),
-                bottom: rc.top + (self.layout.log_hdr_h + s(8)) / 2,
-            },
-            s(8),
-            if self.running { COL_ACCENT } else { COL_LOG_GREEN },
-            None,
+            rc,
+            s(18),
+            self.layout.log_hdr_h,
+            COL_LOG_HDR,
+            COL_LOG_BG,
+            COL_LOG_BORDER,
+            COL_LOG_BORDER,
         );
+
+        let cy = rc.top + self.layout.log_hdr_h / 2;
+        let dot_d = s(9);
+        fill_dot(hdc, rc.left + s(16), cy, dot_d, COL_TRAFFIC_RED);
+        fill_dot(hdc, rc.left + s(30), cy, dot_d, COL_TRAFFIC_YELLOW);
+        fill_dot(hdc, rc.left + s(44), cy, dot_d, if self.running { COL_ACCENT_SHIMMER } else { COL_TRAFFIC_GREEN });
+
         let (lines, warns, errs) = logger::stats();
         let meta = if errs > 0 {
-            format!("执行日志 · {lines}行 / {errs}错")
+            format!("日志 · {lines}行 / {errs}错")
         } else if warns > 0 {
-            format!("执行日志 · {lines}行 / {warns}警")
+            format!("日志 · {lines}行 / {warns}警")
         } else {
-            format!("执行日志 · {lines}行")
+            format!("日志 · {lines}行")
         };
         let meta_col = if errs > 0 {
-            COL_FAIL_FG
+            COL_LOG_RED
         } else if warns > 0 {
-            COL_WARN_FG
+            COL_LOG_AMBER
         } else {
-            COL_TEXT
+            COL_LOG_TEXT
         };
         draw_rect_text(
             hdc,
             &meta,
-            RECT { left: rc.left + s(27), top: rc.top, right: rc.right - s(190), bottom: rc.top + self.layout.log_hdr_h },
+            RECT { left: rc.left + s(58), top: rc.top, right: rc.right - s(190), bottom: rc.top + self.layout.log_hdr_h },
             self.fonts.small_bold,
             meta_col,
             (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS).0,
@@ -2184,28 +2274,21 @@ impl AppState {
         let d = self.dpi;
         let s = |v: i32| sc(v, d);
 
-        // Sidebar navigation buttons
+        // macOS System Settings sidebar navigation pill (solid Apple Blue active state)
         if (ID_NAV_OPT..=ID_NAV_APPS).contains(&id) {
             let active = (id == ID_NAV_OPT && self.page == Page::Optimize)
                 || (id == ID_NAV_TOOLS && self.page == Page::Tools)
                 || (id == ID_NAV_APPS && self.page == Page::Apps);
             FillRect(dis.hDC, &rc, self.brushes.sidebar);
             if active {
-                fill_round_rect(dis.hDC, rc, s(7), COL_ACCENT_SOFT, None);
-                fill_round_rect(
-                    dis.hDC,
-                    RECT { left: rc.left + s(2), top: rc.top + s(9), right: rc.left + s(5), bottom: rc.bottom - s(9) },
-                    s(2),
-                    COL_ACCENT,
-                    None,
-                );
-            } else if hovered || pressed {
-                fill_round_rect(dis.hDC, rc, s(7), COL_IDLE_BG, None);
+                fill_round_rect(dis.hDC, rc, s(14), COL_ACCENT, None);
+            } else if pressed {
+                fill_round_rect(dis.hDC, rc, s(14), COL_BTN_PRESS, None);
+            } else if hovered {
+                fill_round_rect(dis.hDC, rc, s(14), COL_SIDEBAR_HOVER, None);
             }
-            let fg = if active { COL_ACCENT } else { COL_TEXT };
-            // Simple clean nav indicator dot/glyph
-            let gx = rc.left + s(16);
-            let gy = rc.top + (rc.bottom - rc.top) / 2;
+            let fg = if active { COL_SURFACE } else { COL_TEXT };
+            let gx = rc.left + s(13);
             let glyph = match id {
                 ID_NAV_OPT => "⚡",
                 ID_NAV_TOOLS => "🛠",
@@ -2220,11 +2303,10 @@ impl AppState {
                 (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
             );
             let label = get_text(dis.hwndItem);
-            let _ = gy;
             draw_rect_text(
                 dis.hDC,
                 &label,
-                RECT { left: rc.left + s(38), top: rc.top, right: rc.right - s(8), bottom: rc.bottom },
+                RECT { left: rc.left + s(35), top: rc.top, right: rc.right - s(8), bottom: rc.bottom },
                 if active { self.fonts.body_bold } else { self.fonts.body },
                 fg,
                 (DT_LEFT | DT_VCENTER | DT_SINGLELINE).0,
@@ -2232,33 +2314,52 @@ impl AppState {
             return;
         }
 
+        let is_log_btn = id == ID_LOG_COPY || id == ID_LOG_EXPORT || id == ID_LOG_DIR || id == ID_LOG_CLEAR;
         let is_primary = id == ID_ONE_CLICK || id == ID_BSOD_SCAN || id == ID_REC_APPLY;
         let is_danger = id == ID_NPI_DISABLE;
         let is_on_bg = id == ID_SELECT_ALL || id == ID_SELECT_NONE || id == ID_SELECT_SYSTEM || id == ID_APP_ALL || id == ID_APP_NONE;
-        FillRect(dis.hDC, &rc, if is_on_bg { self.brushes.bg } else { self.brushes.surface });
+        let bg_brush = if is_log_btn {
+            self.brushes.log_hdr
+        } else if is_on_bg {
+            self.brushes.bg
+        } else {
+            self.brushes.surface
+        };
+        FillRect(dis.hDC, &rc, bg_brush);
 
-        let (bg, border, fg, font, radius) = if is_primary {
-            let f = if id == ID_ONE_CLICK { self.fonts.cta } else { self.fonts.small_bold };
+        let (bg, border, fg, font, radius) = if is_log_btn {
             if disabled {
-                (COL_ACCENT_DISABLED, None, COL_SURFACE, f, s(6))
+                (COL_LOG_HDR, Some(COL_LOG_BORDER), COL_LOG_TIME, self.fonts.small_bold, s(10))
             } else if pressed {
-                (COL_ACCENT_PRESS, None, COL_SURFACE, f, s(6))
+                (COL_LOG_BTN_PRESS, Some(COL_LOG_BTN_BORDER), COL_SURFACE, self.fonts.small_bold, s(10))
             } else if hovered {
-                (COL_ACCENT_HOVER, None, COL_SURFACE, f, s(6))
+                (COL_LOG_BTN_HOVER, Some(COL_LOG_BTN_BORDER), COL_SURFACE, self.fonts.small_bold, s(10))
             } else {
-                (COL_ACCENT, None, COL_SURFACE, f, s(6))
+                (COL_LOG_BTN_BG, Some(COL_LOG_BTN_BORDER), COL_LOG_TEXT, self.fonts.small_bold, s(10))
+            }
+        } else if is_primary {
+            let f = if id == ID_ONE_CLICK { self.fonts.cta } else { self.fonts.small_bold };
+            let r = if id == ID_ONE_CLICK { s(16) } else { s(12) };
+            if disabled {
+                (COL_ACCENT_DISABLED, None, COL_SURFACE, f, r)
+            } else if pressed {
+                (COL_ACCENT_PRESS, None, COL_SURFACE, f, r)
+            } else if hovered {
+                (COL_ACCENT_HOVER, None, COL_SURFACE, f, r)
+            } else {
+                (COL_ACCENT, None, COL_SURFACE, f, r)
             }
         } else if is_danger && !disabled {
             let b = if pressed || hovered { COL_DANGER_HOVER } else { COL_DANGER_BG };
-            (b, Some(COL_DANGER_BORDER), COL_DANGER_FG, self.fonts.small_bold, s(5))
+            (b, Some(COL_DANGER_BORDER), COL_DANGER_FG, self.fonts.small_bold, s(12))
         } else if disabled {
-            (COL_BTN_BG, Some(COL_DIVIDER), COL_BTN_DISABLED_TEXT, self.fonts.small_bold, s(5))
+            (COL_IDLE_BG, Some(COL_DIVIDER), COL_BTN_DISABLED_TEXT, self.fonts.small_bold, s(11))
         } else if pressed {
-            (COL_BTN_PRESS, Some(COL_BTN_BORDER_HOVER), COL_ACCENT, self.fonts.small_bold, s(5))
+            (COL_BTN_PRESS, Some(COL_BTN_BORDER_HOVER), COL_TEXT, self.fonts.small_bold, s(11))
         } else if hovered {
-            (COL_BTN_HOVER, Some(COL_BTN_BORDER_HOVER), COL_ACCENT, self.fonts.small_bold, s(5))
+            (COL_BTN_HOVER, Some(COL_BTN_BORDER_HOVER), COL_TEXT, self.fonts.small_bold, s(11))
         } else {
-            (COL_BTN_BG, Some(COL_BTN_BORDER), COL_TEXT, self.fonts.small_bold, s(5))
+            (COL_BTN_BG, Some(COL_BTN_BORDER), COL_TEXT, self.fonts.small_bold, s(11))
         };
 
         fill_round_rect(dis.hDC, rc, radius, bg, border);
@@ -2395,6 +2496,20 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     DWMWA_WINDOW_CORNER_PREFERENCE,
                     &pref as *const _ as *const _,
                     std::mem::size_of_val(&pref) as u32,
+                );
+                let cap_col = COL_BG;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_CAPTION_COLOR,
+                    &cap_col as *const _ as *const _,
+                    std::mem::size_of_val(&cap_col) as u32,
+                );
+                let cap_txt = COL_TEXT;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TEXT_COLOR,
+                    &cap_txt as *const _ as *const _,
+                    std::mem::size_of_val(&cap_txt) as u32,
                 );
                 let dpi = {
                     let d = GetDpiForWindow(hwnd);
