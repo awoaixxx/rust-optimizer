@@ -2429,8 +2429,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let mut exec_btns = [HWND::default(); STEP_COUNT];
                 for i in 0..STEP_COUNT {
                     checks[i] = chk(STEP_META[i].label, ID_CHECK_BASE + i as i32, fonts.body);
-                    // Keep original 1-13 checked by default; leave 14-15 (disk migration / ProgramFilesDir) unchecked
-                    set_checked(checks[i], i < 13);
+                    // All optimization items (1-15) checked by default
+                    set_checked(checks[i], true);
                     exec_btns[i] = btn("执行", ID_EXEC_BASE + i as i32, fonts.small_bold);
                 }
                 let nvidia_app = chk("包含 NVIDIA App（取消勾选则尝试卸载驱动包带入版本）", ID_NVIDIA_APP, fonts.small);
@@ -2503,7 +2503,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 }
 
                 // Right persistent column
-                let btn_cta = btn("一键优化（执行 13 项）", ID_ONE_CLICK, fonts.cta);
+                let btn_cta = btn("一键优化（执行 15 项）", ID_ONE_CLICK, fonts.cta);
                 let btn_copy = btn("复制", ID_LOG_COPY, fonts.small_bold);
                 let btn_export = btn("导出", ID_LOG_EXPORT, fonts.small_bold);
                 let btn_log_dir = btn("目录", ID_LOG_DIR, fonts.small_bold);
