@@ -431,30 +431,34 @@ Write-Output "OneDrive 启动项和资源管理器入口残留已清理"
 }
 
 // ---------------------------------------------------------------- step 9
+// Force repair (sry 2026-12-31: 损坏也能修): never skip because a DLL is
+// present — a present-but-corrupt/outdated DLL must be overwritten by the
+// official installer. Presence detection is kept only as log info.
 struct VcItem {
     name: &'static str,
     dll: &'static str, // presence check in System32 (x64) / SysWOW64 (x86)
     x64: bool,
     bytes: &'static [u8],
     file: &'static str,
-    args: &'static [&'static str],
+    args: &'static [&'static str],        // plain install (fallback)
+    repair_args: &'static [&'static str], // repair mode, tried first
 }
 
 pub fn step9_runtimes(log: Log) {
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let items = [
-        VcItem { name: "VC++ 2005 x86", dll: "msvcr80.dll", x64: false, bytes: payload::VC2005_X86, file: "vc2005_x86.exe", args: &["/q"] },
-        VcItem { name: "VC++ 2005 x64", dll: "msvcr80.dll", x64: true, bytes: payload::VC2005_X64, file: "vc2005_x64.exe", args: &["/q"] },
-        VcItem { name: "VC++ 2008 x86", dll: "msvcr90.dll", x64: false, bytes: payload::VC2008_X86, file: "vc2008_x86.exe", args: &["/q"] },
-        VcItem { name: "VC++ 2008 x64", dll: "msvcr90.dll", x64: true, bytes: payload::VC2008_X64, file: "vc2008_x64.exe", args: &["/q"] },
-        VcItem { name: "VC++ 2010 x86", dll: "msvcr100.dll", x64: false, bytes: payload::VC2010_X86, file: "vc2010_x86.exe", args: &["/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2010 x64", dll: "msvcr100.dll", x64: true, bytes: payload::VC2010_X64, file: "vc2010_x64.exe", args: &["/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2012 x86", dll: "msvcr110.dll", x64: false, bytes: payload::VC2012_X86, file: "vc2012_x86.exe", args: &["/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2012 x64", dll: "msvcr110.dll", x64: true, bytes: payload::VC2012_X64, file: "vc2012_x64.exe", args: &["/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2013 x86", dll: "msvcr120.dll", x64: false, bytes: payload::VC2013_X86, file: "vc2013_x86.exe", args: &["/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2013 x64", dll: "msvcr120.dll", x64: true, bytes: payload::VC2013_X64, file: "vc2013_x64.exe", args: &["/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2015-2022 x86", dll: "vcruntime140.dll", x64: false, bytes: payload::VC14_X86, file: "vc14_x86.exe", args: &["/install", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2015-2022 x64", dll: "vcruntime140.dll", x64: true, bytes: payload::VC14_X64, file: "vc14_x64.exe", args: &["/install", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2005 x86", dll: "msvcr80.dll", x64: false, bytes: payload::VC2005_X86, file: "vc2005_x86.exe", args: &["/q"], repair_args: &["/q"] },
+        VcItem { name: "VC++ 2005 x64", dll: "msvcr80.dll", x64: true, bytes: payload::VC2005_X64, file: "vc2005_x64.exe", args: &["/q"], repair_args: &["/q"] },
+        VcItem { name: "VC++ 2008 x86", dll: "msvcr90.dll", x64: false, bytes: payload::VC2008_X86, file: "vc2008_x86.exe", args: &["/q"], repair_args: &["/q"] },
+        VcItem { name: "VC++ 2008 x64", dll: "msvcr90.dll", x64: true, bytes: payload::VC2008_X64, file: "vc2008_x64.exe", args: &["/q"], repair_args: &["/q"] },
+        VcItem { name: "VC++ 2010 x86", dll: "msvcr100.dll", x64: false, bytes: payload::VC2010_X86, file: "vc2010_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2010 x64", dll: "msvcr100.dll", x64: true, bytes: payload::VC2010_X64, file: "vc2010_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2012 x86", dll: "msvcr110.dll", x64: false, bytes: payload::VC2012_X86, file: "vc2012_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2012 x64", dll: "msvcr110.dll", x64: true, bytes: payload::VC2012_X64, file: "vc2012_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2013 x86", dll: "msvcr120.dll", x64: false, bytes: payload::VC2013_X86, file: "vc2013_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2013 x64", dll: "msvcr120.dll", x64: true, bytes: payload::VC2013_X64, file: "vc2013_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2015-2022 x86", dll: "vcruntime140.dll", x64: false, bytes: payload::VC14_X86, file: "vc14_x86.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcItem { name: "VC++ 2015-2022 x64", dll: "vcruntime140.dll", x64: true, bytes: payload::VC14_X64, file: "vc14_x64.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
     ];
     for it in &items {
         let dir = if it.x64 { "System32" } else { "SysWOW64" };
@@ -479,34 +483,52 @@ pub fn step9_runtimes(log: Log) {
         };
         let present = dll_path.exists() || winsxs_present;
         if present {
-            log(format!("  {} 已存在，跳过", it.name));
-            continue;
+            log(format!("  {} 已存在，强制修复中（覆盖损坏/旧版 DLL）...", it.name));
+        } else {
+            log(format!("  {} 缺失，安装中...", it.name));
         }
         match write_payload(it.file, it.bytes) {
             Some(exe) => {
-                run_installer(log, &exe, it.args, it.name);
+                // Repair mode first; if the installer rejects it (nonzero
+                // exit), fall back to a plain silent install/reinstall.
+                if !run_installer(log, &exe, it.repair_args, it.name) {
+                    log(format!("  {} 修复模式未成功，回退静默安装...", it.name));
+                    run_installer(log, &exe, it.args, it.name);
+                }
             }
-            None => log(format!("  {} 内置包缺失（构建时未下载 payload），无法离线安装", it.name)),
+            None => log(format!("  {} 内置包缺失（构建时未下载 payload），无法离线修复", it.name)),
         }
     }
 
     // .NET Framework 4.8: Win10 1903+/Win11 ship it in-box, so the 121 MB
-    // offline installer is no longer embedded (v0.1.1 slimming). Only when
-    // actually missing do we fetch the official package online.
+    // offline installer is not embedded (v0.1.1 slimming). Force repair:
+    // even when present, fetch the official package (~121 MB download) and
+    // run it in repair mode so a corrupt install is fixed; when missing,
+    // install it. Download failure is logged and does not fail the step.
     let (_, rel) = ps(
         "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full' -ErrorAction SilentlyContinue).Release",
     );
     let release: u32 = rel.trim().parse().unwrap_or(0);
-    if release >= 528040 {
-        log(format!("  .NET Framework 4.8+ 已存在 (Release {release})，跳过"));
+    let net48_present = release >= 528040;
+    if net48_present {
+        log(format!(
+            "  .NET Framework 4.8+ 已存在 (Release {release})，强制修复中（需联网下载微软官方包，约 121MB）..."
+        ));
     } else {
-        log("  .NET Framework 4.8 缺失，联网下载微软官方离线包...".into());
-        let dest = temp_dir().join("ndp48.exe");
-        if download(log, "https://go.microsoft.com/fwlink/?linkid=2088631", &dest, None) {
-            run_installer(log, &dest, &["/q", "/norestart"], ".NET Framework 4.8");
+        log("  .NET Framework 4.8 缺失，联网下载微软官方离线包（约 121MB）...".into());
+    }
+    let dest = temp_dir().join("ndp48.exe");
+    if download(log, "https://go.microsoft.com/fwlink/?linkid=2088631", &dest, None) {
+        if net48_present {
+            if !run_installer(log, &dest, &["/repair", "/q", "/norestart"], ".NET Framework 4.8") {
+                log("  .NET Framework 4.8 修复模式未成功，回退静默安装...".into());
+                run_installer(log, &dest, &["/q", "/norestart"], ".NET Framework 4.8");
+            }
         } else {
-            log("  .NET 4.8 官方包下载失败，未安装".into());
+            run_installer(log, &dest, &["/q", "/norestart"], ".NET Framework 4.8");
         }
+    } else {
+        log("  .NET 4.8 官方包下载失败，本项未修复（继续后续项目）".into());
     }
 
     // DirectX June 2010 subset (DXSETUP + Jun2010 cabs, extracted from the
@@ -515,9 +537,12 @@ pub fn step9_runtimes(log: Log) {
     let dx_missing = !Path::new(&sysroot).join(r"System32\d3dx9_43.dll").exists()
         || !Path::new(&sysroot).join(r"SysWOW64\d3dx9_43.dll").exists()
         || !Path::new(&sysroot).join(r"System32\XInput1_3.dll").exists();
-    if !dx_missing {
-        log("  DirectX 旧版组件 (d3dx9/XInput) 已存在，跳过".into());
-    } else if let Some(dir) = write_tree("directx", payload::DIRECTX_TREE) {
+    if dx_missing {
+        log("  DirectX 旧版组件 (d3dx9/XInput) 缺失，安装中...".into());
+    } else {
+        log("  DirectX 旧版组件 (d3dx9/XInput) 已存在，强制修复中（DXSETUP 覆盖损坏文件）...".into());
+    }
+    if let Some(dir) = write_tree("directx", payload::DIRECTX_TREE) {
         let dxsetup = dir.join("DXSETUP.exe");
         if dxsetup.exists() {
             run_installer(log, &dxsetup, &["/silent"], "DirectX June 2010");
@@ -1094,7 +1119,7 @@ pub const STEP_META: [StepMeta; STEP_COUNT] = [
     StepMeta { category: 1, label: "6. 关闭鼠标精准", hint: "立即生效" },
     StepMeta { category: 1, label: "7. 电源计划切高性能", hint: "自动启用" },
     StepMeta { category: 1, label: "8. 卸载小娜 + OneDrive", hint: "留用户文件" },
-    StepMeta { category: 2, label: "9. 离线运行库修复 (DX / VC++)", hint: "含 .NET 4.8 · 自动跳过已装" },
+    StepMeta { category: 2, label: "9. 离线运行库修复 (DX / VC++)", hint: "含 .NET 4.8 · 强制修复损坏" },
     StepMeta { category: 2, label: "10. 启用 .NET Framework 3.5", hint: "官方包+DISM" },
     StepMeta { category: 2, label: "11. 安装 WinRAR 6.02", hint: "静默/关弹窗" },
     StepMeta { category: 3, label: "12. 显卡驱动检测安装", hint: "40系581.08/最新" },
