@@ -833,16 +833,36 @@ pub fn apply_overlay_rule(exe_input: &str, mode: OverlayMode, log: Log) -> bool 
     }
 }
 
-/// Scan running GUI processes so user can quickly pick an exe name.
+/// Scan running GUI processes and installed programs so user can quickly pick an exe name.
 pub fn scan_running_apps() -> Vec<String> {
     let (_, out) = ps(r#"
-Get-Process | Where-Object { $_.MainWindowTitle -and $_.ProcessName -ne 'explorer' } |
-  Sort-Object ProcessName -Unique |
-  Select-Object -First 20 |
-  ForEach-Object { "$($_.ProcessName).exe" }
+$set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+# 1. 运行中的带窗口程序
+Get-Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.MainWindowTitle -and $_.ProcessName -notin @('explorer','ApplicationFrameHost','TextInputHost','win-optimizer') } |
+  ForEach-Object { [void]$set.Add("$($_.ProcessName).exe") }
+
+# 2. 系统中已安装的程序 / 游戏（从卸载项 DisplayIcon 提取主程序 exe）
+$roots = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+foreach ($r in $roots) {
+  Get-ItemProperty $r -ErrorAction SilentlyContinue | ForEach-Object {
+    $icon = [string]$_.DisplayIcon
+    if ($icon -match '([^\\/:*?"<>|]+\.exe)') {
+      $exe = $Matches[1].Trim()
+      if ($exe -notmatch '^(unins|uninstall|setup|install|msiexec|update|updater|crash|helper).*\.exe$') {
+        [void]$set.Add($exe)
+      }
+    }
+  }
+}
+$set | Sort-Object | Select-Object -First 40
 "#);
     out.lines()
         .map(|s| s.trim().to_string())
-        .filter(|s| s.ends_with(".exe") && s.len() > 4)
+        .filter(|s| s.to_ascii_lowercase().ends_with(".exe") && s.len() > 4)
         .collect()
 }

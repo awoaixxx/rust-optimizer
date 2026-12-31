@@ -457,6 +457,28 @@
     });
     await listen("rec-path", ({ payload }) => {
       $("rec-current").textContent = payload;
+      if (/^[A-Za-z]:\\/.test(payload)) {
+        $("input-rec-path").value = payload;
+      }
+    });
+    await listen("npi-scanned", ({ payload }) => {
+      const box = $("npi-scanned");
+      box.innerHTML = "";
+      if (!payload || payload.length === 0) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      payload.forEach((exe) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "scan-chip";
+        btn.textContent = exe;
+        btn.addEventListener("click", () => {
+          $("input-npi-exe").value = exe;
+        });
+        box.appendChild(btn);
+      });
     });
     await listen("npi-rules", ({ payload }) => {
       renderNpiRules(payload);

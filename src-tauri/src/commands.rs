@@ -340,19 +340,20 @@ pub fn npi_open_gui(app: AppHandle) {
 
 #[tauri::command]
 pub fn npi_scan(app: AppHandle) {
-    if !try_begin_job(&app, "正在扫描运行中程序…", 1) {
+    if !try_begin_job(&app, "正在扫描系统程序…", 1) {
         return;
     }
     std::thread::spawn(move || {
         let list = tools::scan_running_apps();
         if list.is_empty() {
-            emit_log(&app, "未扫描到带窗口的第三方程序。");
+            emit_log(&app, "未扫描到可配置的程序。");
         } else {
             emit_log(
                 &app,
-                &format!("发现 {} 个运行中的程序: {}", list.len(), list.join("、")),
+                &format!("扫描到 {} 个系统程序: {}", list.len(), list.join("、")),
             );
         }
+        let _ = app.emit("npi-scanned", list);
         let _ = app.emit("job-done", ());
         RUNNING.store(false, Ordering::SeqCst);
     });
