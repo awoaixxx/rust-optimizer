@@ -40,14 +40,12 @@ pub struct StepInfo {
     pub index: usize,
     pub category: usize,
     pub label: &'static str,
-    pub hint: &'static str,
 }
 
 #[derive(Clone, Serialize)]
 pub struct AppInfo {
     pub index: usize,
     pub name: &'static str,
-    pub tag: &'static str,
     pub installed: bool,
     pub icon: String,
 }
@@ -142,14 +140,12 @@ pub fn get_init_state() -> InitState {
             index: i,
             category: STEP_META[i].category,
             label: STEP_META[i].label,
-            hint: STEP_META[i].hint,
         })
         .collect();
     let apps = (0..APP_COUNT)
         .map(|i| AppInfo {
             index: i,
             name: APPS[i].name,
-            tag: APPS[i].tag,
             installed: false,
             icon: format!("icons/app-{i}.png"),
         })

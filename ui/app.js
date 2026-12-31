@@ -121,10 +121,7 @@
       const t = document.createElement("div");
       t.className = "row-title" + (state.stepChecked[i] ? "" : " muted");
       t.textContent = s.label;
-      const sub = document.createElement("div");
-      sub.className = "row-sub";
-      sub.textContent = s.hint;
-      info.append(t, sub);
+      info.append(t);
 
       const runBtn = document.createElement("button");
       runBtn.type = "button";
@@ -200,10 +197,13 @@
       const t = document.createElement("div");
       t.className = "row-title";
       t.textContent = a.name;
-      const sub = document.createElement("div");
-      sub.className = "row-sub" + (a.installed ? " ok" : "");
-      sub.textContent = a.installed ? "已安装" : a.tag;
-      info.append(t, sub);
+      info.append(t);
+      if (a.installed) {
+        const sub = document.createElement("div");
+        sub.className = "row-sub ok";
+        sub.textContent = "已安装";
+        info.append(sub);
+      }
 
       const webBtn = document.createElement("button");
       webBtn.type = "button";
@@ -241,13 +241,7 @@
   function renderNpiRules(rules) {
     const box = $("npi-rules");
     box.innerHTML = "";
-    if (!rules || rules.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "rule-empty";
-      empty.textContent = "暂无自定义覆盖层规则";
-      box.appendChild(empty);
-      return;
-    }
+    if (!rules || rules.length === 0) return;
     rules.forEach((r) => {
       const item = document.createElement("div");
       item.className = "rule-item";
@@ -408,7 +402,6 @@
     renderNpiRules(data.npi_rules);
 
     const now = new Date().toTimeString().slice(0, 8);
-    appendLog(now, "就绪。点击「开始」执行优化；右上角设置可调整启用项。", "info");
     appendLog(now, `日志路径: ${data.log_path}`, "info");
 
     await listen("ui-log", ({ payload }) => {

@@ -1100,7 +1100,6 @@ pub enum StepOutcome {
 pub struct StepMeta {
     pub category: usize,
     pub label: &'static str,
-    pub hint: &'static str,
 }
 
 pub const CATEGORY_TITLES: [&str; 4] = [
@@ -1111,21 +1110,21 @@ pub const CATEGORY_TITLES: [&str; 4] = [
 ];
 
 pub const STEP_META: [StepMeta; STEP_COUNT] = [
-    StepMeta { category: 0, label: "1. Defender 排除全部盘符", hint: "含移动盘/U盘" },
-    StepMeta { category: 0, label: "2. 当前账号提权 + 关闭 UAC", hint: "重启生效" },
-    StepMeta { category: 0, label: "3. 禁用安全中心启动项", hint: "SecurityHealth" },
-    StepMeta { category: 1, label: "4. 桌面图标精简", hint: "仅留三项" },
-    StepMeta { category: 1, label: "5. Win10 经典右键菜单", hint: "仅 Win11" },
-    StepMeta { category: 1, label: "6. 关闭鼠标精准", hint: "立即生效" },
-    StepMeta { category: 1, label: "7. 电源计划切高性能", hint: "自动启用" },
-    StepMeta { category: 1, label: "8. 卸载小娜 + OneDrive", hint: "留用户文件" },
-    StepMeta { category: 2, label: "9. 离线运行库修复 (DX / VC++)", hint: "含 .NET 4.8 · 强制修复损坏" },
-    StepMeta { category: 2, label: "10. 启用 .NET Framework 3.5", hint: "官方包+DISM" },
-    StepMeta { category: 2, label: "11. 安装 WinRAR 6.02", hint: "静默/关弹窗" },
-    StepMeta { category: 3, label: "12. 显卡驱动检测安装", hint: "40系581.08/最新" },
-    StepMeta { category: 3, label: "13. 主板 WiFi / 蓝牙驱动", hint: "缺驱动才装" },
-    StepMeta { category: 1, label: "14. 用户文件夹迁移到 D/其他盘", hint: "总目录「用户目录」" },
-    StepMeta { category: 1, label: "15. 应用默认安装目录改到非 C 盘", hint: "已备份/注意兼容" },
+    StepMeta { category: 0, label: "1. Defender 排除全部盘符" },
+    StepMeta { category: 0, label: "2. 当前账号提权 + 关闭 UAC" },
+    StepMeta { category: 0, label: "3. 禁用安全中心启动项" },
+    StepMeta { category: 1, label: "4. 桌面图标精简" },
+    StepMeta { category: 1, label: "5. Win10 经典右键菜单" },
+    StepMeta { category: 1, label: "6. 关闭鼠标精准" },
+    StepMeta { category: 1, label: "7. 电源计划切高性能" },
+    StepMeta { category: 1, label: "8. 卸载小娜 + OneDrive" },
+    StepMeta { category: 2, label: "9. 离线运行库修复 (DX / VC++)" },
+    StepMeta { category: 2, label: "10. 启用 .NET Framework 3.5" },
+    StepMeta { category: 2, label: "11. 安装 WinRAR 6.02" },
+    StepMeta { category: 3, label: "12. 显卡驱动检测安装" },
+    StepMeta { category: 3, label: "13. 主板 WiFi / 蓝牙驱动" },
+    StepMeta { category: 1, label: "14. 用户文件夹迁移到 D/其他盘" },
+    StepMeta { category: 1, label: "15. 应用默认安装目录改到非 C 盘" },
 ];
 
 fn classify_line(line: &str) -> (bool, bool, bool, bool) {

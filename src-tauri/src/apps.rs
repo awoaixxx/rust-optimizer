@@ -10,7 +10,6 @@ pub const APP_COUNT: usize = 14;
 
 pub struct AppEntry {
     pub name: &'static str,
-    pub tag: &'static str,
     pub filename: &'static str,
     pub urls: &'static [&'static str],
     /// Optional page to scrape a live `.exe` URL matching `scrape_needle` when
@@ -26,7 +25,6 @@ pub struct AppEntry {
 pub const APPS: [AppEntry; APP_COUNT] = [
     AppEntry {
         name: "微信",
-        tag: "社交办公",
         filename: "WeChatWin.exe",
         urls: &[
             "https://dldir1v6.qq.com/weixin/Universal/Windows/WeChatWin.exe",
@@ -41,7 +39,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "QQ",
-        tag: "社交语音",
         filename: "QQ_x64.exe",
         urls: &[
             "https://qqdl.gtimg.cn/qqfile/QQNT/9.9.38/beta/8742bdc3/QQ9.9.38.55173_x64.exe",
@@ -54,7 +51,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "YY",
-        tag: "开黑语音",
         filename: "YYSetup.exe",
         urls: &[
             "https://dl-limit.yystatic.com/4/setup/YYSetup-9.56.0.0-zh-CN.exe",
@@ -67,7 +63,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "KOOK",
-        tag: "游戏语音",
         filename: "KOOK_Setup.exe",
         urls: &[],
         scrape_page: None,
@@ -78,7 +73,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "Steam",
-        tag: "游戏平台",
         filename: "SteamSetup.exe",
         urls: &["https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe"],
         scrape_page: None,
@@ -89,7 +83,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "WeGame",
-        tag: "游戏平台",
         filename: "WeGameSetup.exe",
         urls: &[],
         scrape_page: None,
@@ -100,7 +93,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "UU加速器",
-        tag: "网络加速",
         filename: "UU_Setup.exe",
         urls: &["https://adl.netease.com/d/g/uu/c/gw"],
         scrape_page: None,
@@ -111,7 +103,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "雷神加速器",
-        tag: "网络加速",
         filename: "LeiGodSetup.exe",
         urls: &["https://update.leigod.com/soft/channel/LeiGodSetup_guanwang_hd2.exe"],
         scrape_page: None,
@@ -122,7 +113,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "奇游加速器",
-        tag: "网络加速",
         filename: "QiYouInstaller.exe",
         urls: &[
             "https://pan.qiyou.cn/6.4.24/QiYouInstaller__20230116_222324_channel1166.exe",
@@ -135,7 +125,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "罗技 G HUB",
-        tag: "外设驱动",
         filename: "lghub_installer.exe",
         urls: &["https://download01.logi.com/web/ftp/pub/techsupport/gaming/lghub_installer.exe"],
         scrape_page: None,
@@ -146,7 +135,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "ToDesk",
-        tag: "远程控制",
         filename: "ToDesk_Setup.exe",
         urls: &["https://dl.todesk.com/windows/ToDesk_Setup.exe"],
         scrape_page: None,
@@ -157,7 +145,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "向日葵",
-        tag: "远程控制",
         filename: "SunloginClient_x64.exe",
         urls: &["https://dw.oray.com/sunlogin/windows/SunloginClient_x64.exe"],
         scrape_page: None,
@@ -168,7 +155,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "Discord",
-        tag: "国际语音",
         filename: "DiscordSetup.exe",
         urls: &[
             "https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64",
@@ -181,7 +167,6 @@ pub const APPS: [AppEntry; APP_COUNT] = [
     },
     AppEntry {
         name: "TeamSpeak",
-        tag: "低延语音",
         filename: "TeamSpeak3-Client-win64-3.6.2.exe",
         urls: &[
             "https://files.teamspeak-services.com/releases/client/3.6.2/TeamSpeak3-Client-win64-3.6.2.exe",
