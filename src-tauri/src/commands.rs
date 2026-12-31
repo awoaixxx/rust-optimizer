@@ -105,6 +105,11 @@ pub fn emit_log(app: &AppHandle, msg: &str) {
             level: level_str(lvl),
         },
     );
+    if let Some(rest) = msg.trim().strip_prefix("DISM 进度:") {
+        if let Ok(pct) = rest.trim().trim_end_matches('%').parse::<u32>() {
+            let _ = app.emit("sub-progress", pct.min(100));
+        }
+    }
 }
 
 fn current_rules() -> Vec<NpiRuleInfo> {
@@ -248,6 +253,15 @@ pub fn open_app_site(app: AppHandle, idx: usize) {
     for m in msgs.into_inner() {
         emit_log(&app, &m);
     }
+}
+
+#[tauri::command]
+pub fn open_repo_url() {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "", "https://github.com/awoaixxx/rust-optimizer"])
+        .creation_flags(0x0800_0000)
+        .spawn();
 }
 
 #[tauri::command]

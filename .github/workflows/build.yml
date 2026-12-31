@@ -50,14 +50,14 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item src-tauri/target/release/rust-optimizer.exe dist/rust-optimizer.exe
-          Get-FileHash dist/rust-optimizer.exe -Algorithm SHA256
-          Get-Item dist/rust-optimizer.exe | Format-List Name, Length
+          Copy-Item src-tauri/target/release/win-optimizer.exe dist/WinOptimizer.exe
+          Get-FileHash dist/WinOptimizer.exe -Algorithm SHA256
+          Get-Item dist/WinOptimizer.exe | Format-List Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
-          name: rust-optimizer
-          path: dist/rust-optimizer.exe
+          name: WinOptimizer
+          path: dist/WinOptimizer.exe
 
       - name: Publish release
         if: ${{ inputs.release_version != '' }}
@@ -65,6 +65,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ inputs.release_version }}" dist/rust-optimizer.exe `
-            --title "rust-optimizer ${{ inputs.release_version }}" `
-            --notes "Rust 一键优化 exe, 13 项功能见 README。未真机测试。"
+          gh release create "${{ inputs.release_version }}" dist/WinOptimizer.exe `
+            --title "WinOptimizer ${{ inputs.release_version }}" `
+            --notes "WinOptimizer ${{ inputs.release_version }}：Windows 一键系统优化工具（17 项优化、内置离线 VC++/DirectX/WinRAR、常用软件下载、系统工具与诊断日志）。"

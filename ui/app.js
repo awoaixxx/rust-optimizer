@@ -310,6 +310,7 @@
     });
 
     // Tools controls
+    $("btn-repo").addEventListener("click", () => invoke("open_repo_url"));
     $("btn-bsod-scan").addEventListener("click", () => invoke("bsod_scan"));
     $("btn-bsod-open").addEventListener("click", () => invoke("open_minidump"));
     $("btn-rec-browse").addEventListener("click", async () => {
@@ -409,14 +410,28 @@
     });
     await listen("job-progress", ({ payload }) => {
       state.running = true;
+      state.baseLabel = payload.label;
       const pct = payload.total > 0 ? Math.max(6, Math.round((payload.done / payload.total) * 100)) : 20;
       $("hero-progress").hidden = false;
       $("hero-progress-bar").style.width = `${pct}%`;
+      $("global-progress").hidden = false;
+      $("global-progress-bar").style.width = `${pct}%`;
       $("hero-label").textContent = `${Math.min(payload.done + 1, Math.max(1, payload.total))}/${Math.max(1, payload.total)}`;
       $("btn-start").classList.add("running");
       $("hero-caption").textContent = payload.label;
       $("btn-apps-batch").textContent = `${Math.min(payload.done + 1, Math.max(1, payload.total))}/${Math.max(1, payload.total)}`;
       setStatus(payload.label, "running");
+    });
+    await listen("sub-progress", ({ payload }) => {
+      if (!state.running) return;
+      const pct = Math.max(4, Math.min(100, Number(payload) || 0));
+      $("global-progress").hidden = false;
+      $("global-progress-bar").style.width = `${pct}%`;
+      $("hero-progress").hidden = false;
+      $("hero-progress-bar").style.width = `${pct}%`;
+      const base = state.baseLabel || "正在启用";
+      setStatus(`${base} · ${pct}%`, "running");
+      $("hero-caption").textContent = `${base} · ${pct}%`;
     });
     await listen("opt-done", ({ payload }) => {
       $("hero-caption").textContent = `完成 ${payload.ok} · 跳过 ${payload.skip} · 提示 ${payload.issue}`;
@@ -428,6 +443,7 @@
     await listen("job-done", () => {
       state.running = false;
       $("hero-progress").hidden = true;
+      $("global-progress").hidden = true;
       $("hero-label").textContent = "开始";
       $("btn-start").classList.remove("running");
       updateOptMeta();

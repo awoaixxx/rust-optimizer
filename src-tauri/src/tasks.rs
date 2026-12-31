@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[allow(dead_code)]
 pub mod payload {
     include!(concat!(env!("OUT_DIR"), "/payload.rs"));
 }
@@ -261,10 +262,13 @@ if ($env:USERNAME -eq 'Administrator') {
     Write-Output "加入 Administrators 组失败: $($_.Exception.Message)"
   }
 }
-# 关闭 UAC
+# 关闭 UAC（ConsentPromptBehaviorAdmin=0 立即免弹窗，EnableLUA=0 重启后彻底关闭）
 try {
-  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'EnableLUA' -Value 0 -Type DWord -ErrorAction Stop
-  Write-Output "UAC 已关闭 (EnableLUA=0)，重启后生效（不会自动重启）"
+  $sysPol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+  Set-ItemProperty -Path $sysPol -Name 'ConsentPromptBehaviorAdmin' -Value 0 -Type DWord -ErrorAction Stop
+  Set-ItemProperty -Path $sysPol -Name 'PromptOnSecureDesktop' -Value 0 -Type DWord -ErrorAction Stop
+  Set-ItemProperty -Path $sysPol -Name 'EnableLUA' -Value 0 -Type DWord -ErrorAction Stop
+  Write-Output "UAC 已关闭 (ConsentPromptBehaviorAdmin=0 立即免弹窗，EnableLUA=0 重启后彻底生效)"
 } catch {
   Write-Output "关闭 UAC 失败: $($_.Exception.Message)"
 }
@@ -316,8 +320,18 @@ foreach ($sub in 'NewStartPanel','ClassicStartMenu') {
     Set-ItemProperty -Path $key -Name $guid -Value $icons[$guid] -Type DWord
   }
 }
-Write-Output "桌面系统图标已精简（只留此电脑/回收站/控制面板），自己的文件和快捷方式未动"
-Write-Output "桌面没刷新时在桌面右键-刷新即可"
+# 先结束 explorer 再清理桌面图标位置缓存，使系统图标按「此电脑 -> 回收站 -> 控制面板」重新排序
+Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 500
+$bag = 'HKCU:\Software\Microsoft\Windows\Shell\Bags\1\Desktop'
+if (Test-Path $bag) {
+  $props = (Get-Item $bag).Property | Where-Object { $_ -like 'ItemPos*' }
+  foreach ($p in $props) {
+    Remove-ItemProperty -Path $bag -Name $p -ErrorAction SilentlyContinue
+  }
+}
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+Write-Output "桌面系统图标已精简并按「此电脑、回收站、控制面板」重排，自己的文件和快捷方式未动"
 "#,
     );
 }
@@ -552,74 +566,6 @@ pub fn step9_runtimes(log: Log) {
     } else {
         log("  DirectX 内置包缺失（构建时未准备 payload）".into());
     }
-}
-
-// ---------------------------------------------------------------- step 10
-fn net35_installed() -> bool {
-    let (_, out) = ps(
-        "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v3.5' -ErrorAction SilentlyContinue).Install",
-    );
-    out.trim() == "1"
-}
-
-pub fn step10_net35(log: Log) {
-    // sry: 3.5 用官方的安装后台运行. The official .NET Framework 3.5 SP1
-    // full package (dotnetfx35.exe, download.microsoft.com) is extracted at
-    // build time; the x86+x64 chain is embedded (ia64 + Vista MSU dropped)
-    // and dotNetFx35setup.exe runs silently in the background (/q /norestart).
-    // On Win10/11 that old chain may refuse (3.5 is a Windows feature there),
-    // so on failure we fall back to DISM feature enable and log honestly.
-    if net35_installed() {
-        log("  .NET Framework 3.5 已启用，跳过".into());
-        return;
-    }
-    let mut official_ok = false;
-    if let Some(dir) = write_tree("dotnet35", payload::DOTNET35_TREE) {
-        // extracted layout varies (wcu/.../dotNetFramework/...); find setup
-        fn find_setup(dir: &Path) -> Option<PathBuf> {
-            for e in std::fs::read_dir(dir).ok()?.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    if let Some(f) = find_setup(&p) {
-                        return Some(f);
-                    }
-                } else if p.file_name().map(|n| n.eq_ignore_ascii_case("dotNetFx35setup.exe")).unwrap_or(false) {
-                    return Some(p);
-                }
-            }
-            None
-        }
-        let setup = find_setup(&dir).unwrap_or_else(|| dir.join("dotNetFx35setup.exe"));
-        if setup.exists() {
-            log("  后台运行微软官方 .NET Framework 3.5 安装程序 (/q /norestart)...".into());
-            official_ok = run_installer(log, &setup, &["/q", "/norestart"], ".NET Framework 3.5 官方安装包");
-            if official_ok && !net35_installed() {
-                log("  官方安装包退出码正常但注册表未显示 3.5 已启用，按失败处理".into());
-                official_ok = false;
-            }
-        } else {
-            log("  内置 .NET 3.5 官方包缺少 dotNetFx35setup.exe".into());
-        }
-    } else {
-        log("  .NET 3.5 官方安装包未内置（构建时未准备 payload）".into());
-    }
-    if official_ok {
-        log("  .NET Framework 3.5 官方安装完成".into());
-        return;
-    }
-    log("  官方安装包未成功，fallback: DISM 启用 NetFx3 功能（可能联网从 Windows Update 下载）...".into());
-    log_ps(
-        log,
-        r#"
-$out = & dism.exe /online /Enable-Feature /FeatureName:NetFx3 /All /NoRestart 2>&1
-$out | Select-Object -Last 6 | ForEach-Object { Write-Output $_ }
-if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) {
-  Write-Output ".NET Framework 3.5 启用完成 (DISM)"
-} else {
-  Write-Output ".NET Framework 3.5 启用失败, DISM 退出码 $LASTEXITCODE (常见原因: 无网络或 Windows Update 被禁用)"
-}
-"#,
-    );
 }
 
 // ---------------------------------------------------------------- step 11
@@ -1069,7 +1015,183 @@ try {{
     log_ps(log, &script);
 }
 
-pub const STEP_COUNT: usize = 15;
+// ---------------------------------------------------------------- step 15: 去掉快捷方式箭头与小盾牌
+fn build_transparent_ico(sizes: &[u32]) -> Vec<u8> {
+    let count = sizes.len();
+    let mut dir = Vec::with_capacity(6 + count * 16);
+    dir.extend_from_slice(&[0x00, 0x00, 0x01, 0x00]);
+    dir.extend_from_slice(&(count as u16).to_le_bytes());
+
+    let mut images = Vec::new();
+    let mut offset = (6 + count * 16) as u32;
+
+    for &s in sizes {
+        let xor_len = s * s * 4;
+        let and_row = ((s + 31) / 32) * 4;
+        let and_len = and_row * s;
+        let res_size = 40 + xor_len + and_len;
+
+        dir.push(s as u8);
+        dir.push(s as u8);
+        dir.push(0);
+        dir.push(0);
+        dir.extend_from_slice(&1u16.to_le_bytes());
+        dir.extend_from_slice(&32u16.to_le_bytes());
+        dir.extend_from_slice(&res_size.to_le_bytes());
+        dir.extend_from_slice(&offset.to_le_bytes());
+
+        // BITMAPINFOHEADER
+        images.extend_from_slice(&40u32.to_le_bytes());
+        images.extend_from_slice(&(s as i32).to_le_bytes());
+        images.extend_from_slice(&((s * 2) as i32).to_le_bytes());
+        images.extend_from_slice(&1u16.to_le_bytes());
+        images.extend_from_slice(&32u16.to_le_bytes());
+        images.extend_from_slice(&0u32.to_le_bytes());
+        images.extend_from_slice(&(xor_len + and_len).to_le_bytes());
+        images.extend_from_slice(&[0u8; 16]);
+        // XOR mask (all transparent ARGB = 0)
+        images.resize(images.len() + xor_len as usize, 0x00);
+        // AND mask (all 1s = transparent)
+        images.resize(images.len() + and_len as usize, 0xFF);
+
+        offset += res_size;
+    }
+
+    dir.extend_from_slice(&images);
+    dir
+}
+
+pub fn step15_remove_icon_overlays(log: Log) {
+    // Multi-size 32-bit transparent ICO (16/32/48) so Explorer never stretches 1x1 into a black square
+    let ico_bytes = build_transparent_ico(&[16, 32, 48]);
+    let prog_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let dir = Path::new(&prog_data).join("rust-optimizer");
+    let _ = std::fs::create_dir_all(&dir);
+    let ico_path = dir.join("blank.ico");
+    if let Err(e) = std::fs::write(&ico_path, ico_bytes) {
+        log(format!("  写入透明图标失败: {e}"));
+        return;
+    }
+    let ico_str = ico_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"
+$k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons'
+New-Item -Path $k -Force | Out-Null
+Set-ItemProperty -Path $k -Name '29' -Value '{ico_str}'
+Set-ItemProperty -Path $k -Name '77' -Value '{ico_str}'
+Write-Output "已设置去除快捷方式小箭头 (29) 与 UAC 小盾牌 (77)"
+
+# 先结束 explorer，再清理 Windows 图标缓存数据库，确保旧小箭头/盾牌缓存被彻底重建
+Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 700
+Remove-Item "$env:LOCALAPPDATA\IconCache.db" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache_*.db" -Force -ErrorAction SilentlyContinue
+Start-Process ie4uinit.exe -ArgumentList '-ClearIconCache' -WindowStyle Hidden -ErrorAction SilentlyContinue
+Start-Process ie4uinit.exe -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {{ Start-Process explorer.exe }}
+Write-Output "图标缓存已清理并重启资源管理器（如 UAC 小盾牌仍残留，重启电脑使 EnableLUA=0 生效后即消失）"
+"#
+    );
+    log_ps(log, &script);
+}
+
+// ---------------------------------------------------------------- step 16: 资源管理器与任务栏优化
+pub fn step16_explorer_and_search(log: Log) {
+    log_ps(
+        log,
+        r#"
+# 隐藏任务栏搜索栏
+$searchKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search'
+New-Item -Path $searchKey -Force | Out-Null
+Set-ItemProperty -Path $searchKey -Name 'SearchboxTaskbarMode' -Type DWord -Value 0
+
+# 打开资源管理器显示「此电脑」+ 显示所有文件扩展名
+$advKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+New-Item -Path $advKey -Force | Out-Null
+Set-ItemProperty -Path $advKey -Name 'LaunchTo' -Type DWord -Value 1
+Set-ItemProperty -Path $advKey -Name 'HideFileExt' -Type DWord -Value 0
+
+Write-Output "已隐藏任务栏搜索栏、资源管理器默认打开「此电脑」、显示所有文件扩展名"
+Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 600
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+Write-Output "资源管理器已重启，设置立即生效"
+"#,
+    );
+}
+
+// ---------------------------------------------------------------- step 17: 开始菜单与 Windows 体验优化
+pub fn step17_windows_experience(log: Log) {
+    log_ps(
+        log,
+        r#"
+$cdm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+New-Item -Path $cdm -Force | Out-Null
+# 不允许在开始菜单显示建议 / 关闭商店应用推广 / 锁屏聚焦推广 / 技巧和建议 / 禁止自动安装推荐应用
+@(
+  'SystemPaneSuggestionsEnabled',
+  'SubscribedContent-338388Enabled',
+  'SubscribedContent-338389Enabled',
+  'SubscribedContent-353694Enabled',
+  'SubscribedContent-353696Enabled',
+  'SubscribedContent-338387Enabled',
+  'SilentInstalledAppsEnabled',
+  'ContentDeliveryAllowed',
+  'OemPreInstalledAppsEnabled',
+  'PreInstalledAppsEnabled',
+  'PreInstalledAppsVariantEnabled',
+  'RotatingLockScreenEnabled',
+  'RotatingLockScreenOverlayEnabled',
+  'SoftLandingEnabled'
+) | ForEach-Object {
+  Set-ItemProperty -Path $cdm -Name $_ -Type DWord -Value 0
+}
+
+# 禁止自动安装推荐应用 & 关闭消费者体验
+$cloud = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+New-Item -Path $cloud -Force | Out-Null
+Set-ItemProperty -Path $cloud -Name 'DisableWindowsConsumerFeatures' -Type DWord -Value 1
+
+# 关闭在应用商店中查找关联应用
+$expPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
+New-Item -Path $expPol -Force | Out-Null
+Set-ItemProperty -Path $expPol -Name 'NoUseStoreOpenWith' -Type DWord -Value 1
+
+# 关闭「突出显示新安装的程序」
+$adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+New-Item -Path $adv -Force | Out-Null
+Set-ItemProperty -Path $adv -Name 'Start_NotifyNewApps' -Type DWord -Value 0
+
+# 关闭游戏录制工具 (Game DVR)
+$gcs = 'HKCU:\System\GameConfigStore'
+New-Item -Path $gcs -Force | Out-Null
+Set-ItemProperty -Path $gcs -Name 'GameDVR_Enabled' -Type DWord -Value 0
+$gdvrCu = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'
+New-Item -Path $gdvrCu -Force | Out-Null
+Set-ItemProperty -Path $gdvrCu -Name 'AppCaptureEnabled' -Type DWord -Value 0
+$gdvrLm = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'
+New-Item -Path $gdvrLm -Force | Out-Null
+Set-ItemProperty -Path $gdvrLm -Name 'AllowGameDVR' -Type DWord -Value 0
+
+# 关闭 OneDrive / 关闭多嘴的小娜 / 显示首次登录动画
+$odPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive'
+New-Item -Path $odPol -Force | Out-Null
+Set-ItemProperty -Path $odPol -Name 'DisableFileSyncNGSC' -Type DWord -Value 1
+
+$wsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search'
+New-Item -Path $wsPol -Force | Out-Null
+Set-ItemProperty -Path $wsPol -Name 'AllowCortana' -Type DWord -Value 0
+
+$sysPol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+New-Item -Path $sysPol -Force | Out-Null
+Set-ItemProperty -Path $sysPol -Name 'EnableFirstLogonAnimation' -Type DWord -Value 1
+
+Write-Output "已设置开始菜单与 Windows 体验优化（关建议/商店关联/推广/聚焦/游戏录制/OneDrive/小娜策略，开启首次登录动画）"
+"#,
+    );
+}
+
+pub const STEP_COUNT: usize = 17;
 
 pub const STEP_NAMES: [&str; STEP_COUNT] = [
     "1. Defender 排除项添加全部盘符（含移动硬盘/U盘）",
@@ -1081,12 +1203,14 @@ pub const STEP_NAMES: [&str; STEP_COUNT] = [
     "7. 电源计划切高性能",
     "8. 卸载小娜 + OneDrive（卸干净）",
     "9. 运行库修复（DirectX + VC++ + .NET，内置离线）",
-    "10. .NET Framework 3.5 官方安装包后台运行",
-    "11. 安装 WinRAR 6.02（内置指定安装包，静默）",
-    "12. 显卡驱动检测安装（40系581.08/其他最新，联网）",
-    "13. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
-    "14. 用户文件夹迁移到 D 盘（无 D 盘则选其他固定盘，总目录「用户目录」）",
-    "15. 应用默认安装目录改到 D 盘（含商店新应用默认盘，保留 CommonFiles）",
+    "10. 安装 WinRAR 6.02（内置指定安装包，静默）",
+    "11. 显卡驱动检测安装（40系581.08/其他最新，联网）",
+    "12. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
+    "13. 用户文件夹迁移到 D 盘（无 D 盘则选其他固定盘，总目录「用户目录」）",
+    "14. 应用默认安装目录改到 D 盘（含商店新应用默认盘，保留 CommonFiles）",
+    "15. 去掉快捷方式箭头与图标小盾牌",
+    "16. 隐藏搜索栏 + 资源管理器显示此电脑 + 显示扩展名",
+    "17. 开始菜单与 Windows 体验优化（关推广/建议/聚焦/游戏录制等）",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1102,6 +1226,7 @@ pub struct StepMeta {
     pub label: &'static str,
 }
 
+#[allow(dead_code)]
 pub const CATEGORY_TITLES: [&str; 4] = [
     "安全与权限",
     "系统与桌面优化",
@@ -1119,12 +1244,14 @@ pub const STEP_META: [StepMeta; STEP_COUNT] = [
     StepMeta { category: 1, label: "7. 电源计划切高性能" },
     StepMeta { category: 1, label: "8. 卸载小娜 + OneDrive" },
     StepMeta { category: 2, label: "9. 离线运行库修复 (DX / VC++)" },
-    StepMeta { category: 2, label: "10. 启用 .NET Framework 3.5" },
-    StepMeta { category: 2, label: "11. 安装 WinRAR 6.02" },
-    StepMeta { category: 3, label: "12. 显卡驱动检测安装" },
-    StepMeta { category: 3, label: "13. 主板 WiFi / 蓝牙驱动" },
-    StepMeta { category: 1, label: "14. 用户文件夹迁移到 D/其他盘" },
-    StepMeta { category: 1, label: "15. 应用默认安装目录改到非 C 盘" },
+    StepMeta { category: 2, label: "10. 安装 WinRAR 6.02" },
+    StepMeta { category: 3, label: "11. 显卡驱动检测安装" },
+    StepMeta { category: 3, label: "12. 主板 WiFi / 蓝牙驱动" },
+    StepMeta { category: 1, label: "13. 用户文件夹迁移到 D/其他盘" },
+    StepMeta { category: 1, label: "14. 应用默认安装目录改到非 C 盘" },
+    StepMeta { category: 1, label: "15. 去掉快捷方式箭头与小盾牌" },
+    StepMeta { category: 1, label: "16. 隐藏搜索栏 / 此电脑 / 扩展名" },
+    StepMeta { category: 1, label: "17. 开始菜单与 Windows 体验优化" },
 ];
 
 fn classify_line(line: &str) -> (bool, bool, bool, bool) {
@@ -1203,12 +1330,14 @@ pub fn run_step(index: usize, nvidia_app: bool, log: Log) -> StepOutcome {
         6 => step7_power_plan(&observer),
         7 => step8_uninstall_cortana_onedrive(&observer),
         8 => step9_runtimes(&observer),
-        9 => step10_net35(&observer),
-        10 => step11_winrar(&observer),
-        11 => step12_gpu_driver(&observer, nvidia_app),
-        12 => step13_wireless_drivers(&observer),
-        13 => step14_move_user_folders(&observer),
-        14 => step15_default_install_dir(&observer),
+        9 => step11_winrar(&observer),
+        10 => step12_gpu_driver(&observer, nvidia_app),
+        11 => step13_wireless_drivers(&observer),
+        12 => step14_move_user_folders(&observer),
+        13 => step15_default_install_dir(&observer),
+        14 => step15_remove_icon_overlays(&observer),
+        15 => step16_explorer_and_search(&observer),
+        16 => step17_windows_experience(&observer),
         _ => {}
     }
     let secs = t0.elapsed().as_secs_f64();

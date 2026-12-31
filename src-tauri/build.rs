@@ -20,7 +20,6 @@ const FILES: &[(&str, &str)] = &[
 
 const TREES: &[(&str, &str)] = &[
     ("DIRECTX_TREE", "../payload-tree/directx"),
-    ("DOTNET35_TREE", "../payload-tree/dotnet35"),
     ("NPI_TREE", "../payloads/npi"),
 ];
 

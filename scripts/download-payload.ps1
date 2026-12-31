@@ -63,12 +63,25 @@ Get-Payload 'dotnetfx35.exe' 'https://download.microsoft.com/download/2/0/E/20E9
 $netExtract = Join-Path $tmp 'net35-extract'
 New-Item -ItemType Directory -Force $netExtract | Out-Null
 # The SFX extraction switches (/x, /extract) do not work on this package;
-# 7-Zip (preinstalled on the runner) unpacks the embedded cab directly.
+# 7-Zip (preinstalled on the runner) or WinRAR unpacks the embedded cab directly.
 $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
-if (-not $sevenZip) { $sevenZip = 'C:\Program Files\7-Zip\7z.exe' }
-Write-Host "Extracting dotnetfx35.exe with $sevenZip"
-& $sevenZip x $netExe "-o$netExtract" -y | Select-Object -Last 5
-Write-Host "7z exit code $LASTEXITCODE"
+if (-not $sevenZip -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
+  $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+}
+if ($sevenZip) {
+  Write-Host "Extracting dotnetfx35.exe with $sevenZip"
+  & $sevenZip x $netExe "-o$netExtract" -y | Select-Object -Last 5
+  Write-Host "7z exit code $LASTEXITCODE"
+} else {
+  $winrar = (Get-Command WinRAR -ErrorAction SilentlyContinue).Source
+  if (-not $winrar -and (Test-Path 'C:\Program Files\WinRAR\WinRAR.exe')) {
+    $winrar = 'C:\Program Files\WinRAR\WinRAR.exe'
+  }
+  if (-not $winrar) { throw 'Neither 7z nor WinRAR found to extract dotnetfx35.exe' }
+  Write-Host "Extracting dotnetfx35.exe with $winrar"
+  $p = Start-Process $winrar -ArgumentList 'x', '-y', '-ibck', $netExe, "$netExtract\" -Wait -PassThru
+  Write-Host "WinRAR exit code $($p.ExitCode)"
+}
 $setup = Get-ChildItem $netExtract -Recurse -Filter 'dotNetFx35setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $setup) {
   Get-ChildItem $netExtract -Recurse | Select-Object -First 50 FullName | Format-Table

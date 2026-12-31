@@ -7,10 +7,6 @@ mod tasks;
 mod tools;
 
 use tauri::{Emitter, Manager};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
-};
 
 fn main() {
     logger::init();
@@ -18,23 +14,10 @@ fn main() {
 
     tauri::Builder::default()
         .setup(|app| {
-            if let Some(win) = app.get_webview_window("main") {
-                // Native anti-aliased rounded corners on Windows 11 / Server 2025
-                if let Ok(raw) = win.hwnd() {
-                    let hwnd = HWND(raw.0 as usize as *mut _);
-                    let pref = DWMWCP_ROUND;
-                    unsafe {
-                        let _ = DwmSetWindowAttribute(
-                            hwnd,
-                            DWMWA_WINDOW_CORNER_PREFERENCE,
-                            &pref as *const _ as *const _,
-                            std::mem::size_of_val(&pref) as u32,
-                        );
-                    }
-                }
-                // True desktop frosted acrylic transparency (gracefully ignored if unavailable)
-                let _ = window_vibrancy::apply_acrylic(&win, Some((242, 246, 252, 56)));
-            }
+            // Rely on Tauri `transparent: true` + WebView2 per-pixel alpha with CSS
+            // `border-radius: 20px` on `.app-shell` so all four corners are cleanly
+            // anti-aliased without `apply_acrylic` painting a square HWND backdrop.
+            let _ = app.get_webview_window("main");
 
             // Background environment probe (system snapshot, recording path, installed apps)
             let handle = app.handle().clone();
@@ -56,6 +39,7 @@ fn main() {
             commands::run_opt_steps,
             commands::run_apps_install,
             commands::open_app_site,
+            commands::open_repo_url,
             commands::bsod_scan,
             commands::open_minidump,
             commands::rec_refresh,
