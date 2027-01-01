@@ -13,13 +13,16 @@
   const state = {
     page: "optimize",
     settingsOpen: false,
+    hogItems: [],
+    hogChecked: new Set(),
     running: false,
     steps: [],
     stepChecked: [],
     nvidiaChecked: true,
     apps: [],
     appChecked: [],
-    appSilent: false,
+    appSilent: true,
+    appFilter: "",
     hasEmbeddedNpi: true,
     logLines: 0,
     logWarns: 0,
@@ -91,6 +94,33 @@
     gear.classList.toggle("hidden", pageId !== "optimize");
   }
 
+  function openToolView(toolId) {
+    const hub = $("tools-hub");
+    const detail = $("tool-detail");
+    const titles = {
+      bsod: "蓝屏分析",
+      clean: "系统垃圾清理与文件夹迁移",
+      nvidia: "N 卡录制与覆盖层",
+    };
+    if (!toolId) {
+      hub.hidden = false;
+      detail.hidden = true;
+      return;
+    }
+    hub.hidden = true;
+    detail.hidden = false;
+    $("tool-detail-title").textContent = titles[toolId] || "工具详情";
+    document.querySelectorAll(".tool-panel").forEach((el) => {
+      el.hidden = el.dataset.toolPanel !== toolId;
+    });
+    if (toolId === "nvidia") {
+      $("input-npi-exe").dispatchEvent(new Event("focus"));
+      if ($("rec-current").textContent.includes("检测中")) {
+        invoke("rec_refresh");
+      }
+    }
+  }
+
   function setDrawerOpen(open) {
     if (state.page !== "optimize" && open) return;
     state.settingsOpen = open;
@@ -148,7 +178,7 @@
       row.append(info, runBtn, label);
       box.appendChild(row);
 
-      if (i === 11) {
+      if (i === 10) {
         const subRow = document.createElement("div");
         subRow.className = "opt-sub-row";
         const span = document.createElement("span");
@@ -183,7 +213,9 @@
   function renderAppsList() {
     const box = $("apps-list");
     box.innerHTML = "";
+    const q = (state.appFilter || "").trim().toLowerCase();
     state.apps.forEach((a, i) => {
+      if (q && !a.name.toLowerCase().includes(q)) return;
       const row = document.createElement("div");
       row.className = "app-row";
 
@@ -191,6 +223,12 @@
       img.className = "app-icon";
       img.src = a.icon;
       img.alt = a.name;
+      img.onerror = () => {
+        const fb = document.createElement("div");
+        fb.className = "app-icon-fallback";
+        fb.textContent = a.name.slice(0, 1);
+        img.replaceWith(fb);
+      };
 
       const info = document.createElement("div");
       info.className = "row-info";
@@ -239,10 +277,19 @@
   }
 
   function renderNpiRules(rules) {
+    const list = rules || [];
+    $("btn-npi-tab-rules").textContent = `已配置规则 (${list.length})`;
     const box = $("npi-rules");
     box.innerHTML = "";
-    if (!rules || rules.length === 0) return;
-    rules.forEach((r) => {
+    if (list.length === 0) {
+      const hint = document.createElement("div");
+      hint.className = "rule-item";
+      hint.style.color = "var(--ink-muted)";
+      hint.textContent = "暂无已配置的覆盖层规则";
+      box.appendChild(hint);
+      return;
+    }
+    list.forEach((r) => {
       const item = document.createElement("div");
       item.className = "rule-item";
       const left = document.createElement("span");
@@ -252,8 +299,100 @@
       item.append(left, right);
       item.addEventListener("click", () => {
         $("input-npi-exe").value = r.exe;
+        $("input-npi-exe").dispatchEvent(new Event("input"));
       });
       box.appendChild(item);
+    });
+  }
+
+  function updateCleanMigBtn() {
+    const n = state.hogChecked.size;
+    $("btn-clean-mig-go").textContent = `一键迁移 (${n})`;
+  }
+
+  function renderCleanHogs(items) {
+    if (items !== undefined) {
+      state.hogItems = items || [];
+      state.hogChecked.clear();
+    }
+    const list = state.hogItems || [];
+    updateCleanMigBtn();
+    const box = $("clean-hog-list");
+    box.innerHTML = "";
+    if (list.length === 0) {
+      const hint = document.createElement("div");
+      hint.className = "rule-item";
+      hint.style.color = "var(--ink-muted)";
+      hint.textContent = "勾选上方盘符后点击「文件排查」或「扫描软件」";
+      box.appendChild(hint);
+      return;
+    }
+    let activePanel = null;
+    list.forEach((it) => {
+      const item = document.createElement("div");
+      item.className = "rule-item";
+      item.title = it.src;
+
+      const left = document.createElement("div");
+      left.className = "hog-left";
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.className = "hog-chk";
+      chk.disabled = !!it.is_junction;
+      chk.checked = !it.is_junction && state.hogChecked.has(it.src);
+      chk.addEventListener("click", (e) => e.stopPropagation());
+      chk.addEventListener("change", () => {
+        if (chk.checked) {
+          state.hogChecked.add(it.src);
+        } else {
+          state.hogChecked.delete(it.src);
+        }
+        updateCleanMigBtn();
+      });
+      const lbl = document.createElement("span");
+      lbl.textContent = it.name;
+      left.append(chk, lbl);
+
+      const right = document.createElement("span");
+      if (it.is_junction) {
+        right.classList.add("status-green");
+        right.textContent = `已连接 → ${it.target}`;
+      } else {
+        right.textContent = it.size_mb >= 1024
+          ? `${(it.size_mb / 1024).toFixed(1)} GB`
+          : `${it.size_mb} MB`;
+        if (it.size_mb >= 5120) right.classList.add("status-red");
+      }
+      item.append(left, right);
+
+      const panel = document.createElement("div");
+      panel.className = "mig-actions";
+      panel.hidden = true;
+
+      const pathHint = document.createElement("span");
+      pathHint.className = "mig-path-hint";
+      pathHint.textContent = it.src;
+      pathHint.title = it.src;
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "glass-btn xs-btn";
+      openBtn.textContent = "打开";
+      openBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        invoke("open_folder", { path: it.src });
+      });
+
+      panel.append(pathHint, openBtn);
+      item.addEventListener("click", () => {
+        const willOpen = panel.hidden;
+        if (activePanel && activePanel !== panel) {
+          activePanel.hidden = true;
+        }
+        panel.hidden = !willOpen;
+        activePanel = willOpen ? panel : null;
+      });
+      box.append(item, panel);
     });
   }
 
@@ -262,13 +401,19 @@
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
+    document.querySelectorAll(".tool-tile").forEach((tile) => {
+      tile.addEventListener("click", () => openToolView(tile.dataset.tool));
+    });
+    $("btn-tool-back").addEventListener("click", () => openToolView(null));
 
     // Window buttons
     $("btn-min").addEventListener("click", () => appWindow.minimize());
     $("btn-close").addEventListener("click", () => appWindow.close());
     $("btn-settings").addEventListener("click", () => setDrawerOpen(!state.settingsOpen));
     $("btn-drawer-close").addEventListener("click", () => setDrawerOpen(false));
-    $("drawer-veil").addEventListener("click", () => setDrawerOpen(false));
+    $("drawer-veil").addEventListener("click", () => {
+      setDrawerOpen(false);
+    });
 
     // Optimize Hero CTA
     $("btn-start").addEventListener("click", () => {
@@ -303,6 +448,10 @@
     $("chk-apps-silent").addEventListener("change", (e) => {
       state.appSilent = e.target.checked;
     });
+    $("input-apps-search").addEventListener("input", (e) => {
+      state.appFilter = e.target.value;
+      renderAppsList();
+    });
     $("btn-apps-batch").addEventListener("click", () => {
       if (state.running) return;
       const indices = state.appChecked.map((on, i) => (on ? i : -1)).filter((i) => i >= 0);
@@ -313,6 +462,50 @@
     $("btn-repo").addEventListener("click", () => invoke("open_repo_url"));
     $("btn-bsod-scan").addEventListener("click", () => invoke("bsod_scan"));
     $("btn-bsod-open").addEventListener("click", () => invoke("open_minidump"));
+    $("btn-clean-fast").addEventListener("click", () => {
+      const el = $("clean-status");
+      el.classList.remove("status-green");
+      el.textContent = "后台静默清理缓存中…";
+      invoke("clean_system_cache", { deep: false });
+    });
+    $("btn-clean-deep").addEventListener("click", () => {
+      const el = $("clean-status");
+      el.classList.remove("status-green");
+      el.textContent = "后台静默深度清理中（可同时使用文件排查）…";
+      invoke("clean_system_cache", { deep: true });
+    });
+    $("btn-scan-c-hogs").addEventListener("click", () => {
+      const drives = Array.from(
+        document.querySelectorAll('#clean-drive-checks input[type="checkbox"]:checked')
+      ).map((el) => el.value);
+      if (drives.length === 0) {
+        const el = $("clean-status");
+        el.classList.remove("status-green");
+        el.textContent = "请至少勾选一个要排查的盘符";
+        return;
+      }
+      const el = $("clean-status");
+      el.classList.remove("status-green");
+      el.textContent = `正在排查 ${drives.join(" ")} 盘大文件夹…`;
+      invoke("scan_c_bloated", { drives });
+    });
+    $("btn-scan-c-apps").addEventListener("click", () => {
+      const el = $("clean-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在扫描 C 盘可迁移软件目录…";
+      invoke("migrate_scan");
+    });
+    $("btn-clean-mig-dest").addEventListener("click", async () => {
+      const dir = await invoke("pick_folder_dialog", { title: "选择清理迁移目标父目录" });
+      if (dir) $("input-clean-mig-dest").value = dir;
+    });
+    $("btn-clean-mig-go").addEventListener("click", () => {
+      const srcs = Array.from(state.hogChecked);
+      invoke("migrate_folders_batch", {
+        srcs,
+        destParent: $("input-clean-mig-dest").value,
+      });
+    });
     $("btn-rec-browse").addEventListener("click", async () => {
       const dir = await invoke("pick_folder_dialog", { title: "选择 NVIDIA App 视频录制目标文件夹" });
       if (dir) $("input-rec-path").value = dir;
@@ -330,9 +523,11 @@
     $("btn-npi-open").addEventListener("click", () => invoke("npi_open_gui"));
     $("btn-npi-browse").addEventListener("click", async () => {
       const exe = await invoke("pick_exe_dialog", { title: "选择要开关 NVIDIA 覆盖层的程序 (.exe)" });
-      if (exe) $("input-npi-exe").value = exe;
+      if (exe) {
+        $("input-npi-exe").value = exe;
+        $("input-npi-exe").dispatchEvent(new Event("input"));
+      }
     });
-    $("btn-npi-scan").addEventListener("click", () => invoke("npi_scan"));
     $("btn-npi-disable").addEventListener("click", () => {
       invoke("npi_apply", { exe: $("input-npi-exe").value, mode: "disable" });
     });
@@ -401,6 +596,24 @@
     renderOptList();
     renderAppsList();
     renderNpiRules(data.npi_rules);
+    const driveBox = $("clean-drive-checks");
+    driveBox.innerHTML = "";
+    const driveTitle = document.createElement("span");
+    driveTitle.textContent = "排查盘符：";
+    driveBox.appendChild(driveTitle);
+    (data.fixed_drives || ["C:"]).forEach((drv) => {
+      const lbl = document.createElement("label");
+      lbl.className = "drive-chk-label";
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.value = drv;
+      chk.checked = drv.toUpperCase() === "C:";
+      const txt = document.createElement("span");
+      txt.textContent = drv;
+      lbl.append(chk, txt);
+      driveBox.appendChild(lbl);
+    });
+    renderCleanHogs([]);
 
     const now = new Date().toTimeString().slice(0, 8);
     appendLog(now, `日志路径: ${data.log_path}`, "info");
@@ -455,33 +668,134 @@
     await listen("bsod-status", ({ payload }) => {
       $("bsod-status").textContent = payload;
     });
+    await listen("clean-status", ({ payload }) => {
+      const el = $("clean-status");
+      el.classList.add("status-green");
+      el.textContent = payload;
+    });
+    await listen("clean-hogs", ({ payload }) => {
+      renderCleanHogs(payload);
+    });
+    await listen("clean-hog-migrated", ({ payload }) => {
+      const [src] = payload || [];
+      if (!src) return;
+      state.hogChecked.delete(src);
+      state.hogItems = (state.hogItems || []).filter(
+        (it) => it.src.toLowerCase() !== src.toLowerCase()
+      );
+      renderCleanHogs();
+    });
     await listen("rec-path", ({ payload }) => {
       $("rec-current").textContent = payload;
       if (/^[A-Za-z]:\\/.test(payload)) {
         $("input-rec-path").value = payload;
       }
     });
-    await listen("npi-scanned", ({ payload }) => {
-      const box = $("npi-scanned");
-      box.innerHTML = "";
-      if (!payload || payload.length === 0) {
-        box.hidden = true;
+    let npiScannedList = [];
+    const npiInput = $("input-npi-exe");
+    const npiPickList = $("npi-pick-list");
+
+    function renderNpiPickList(query) {
+      npiPickList.innerHTML = "";
+      if (!npiScannedList || npiScannedList.length === 0) {
+        const hint = document.createElement("div");
+        hint.className = "rule-item";
+        hint.style.color = "var(--ink-muted)";
+        hint.textContent = "正在加载 NVIDIA 配置文件列表…";
+        npiPickList.appendChild(hint);
         return;
       }
-      box.hidden = false;
-      payload.forEach((exe) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "scan-chip";
-        btn.textContent = exe;
-        btn.addEventListener("click", () => {
-          $("input-npi-exe").value = exe;
+      const q = (query || "").trim().toLowerCase();
+      const matched = q ? npiScannedList.filter((name) => name.toLowerCase().includes(q)) : npiScannedList;
+      if (matched.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "rule-item";
+        empty.style.color = "var(--ink-muted)";
+        empty.textContent = "无匹配项";
+        npiPickList.appendChild(empty);
+        return;
+      }
+      const slice = matched.slice(0, 200);
+      slice.forEach((name) => {
+        const item = document.createElement("div");
+        item.className = "rule-item";
+        item.textContent = name;
+        item.addEventListener("click", () => {
+          npiInput.value = name;
+          refreshNpiStatus();
         });
-        box.appendChild(btn);
+        npiPickList.appendChild(item);
       });
+      if (matched.length > slice.length) {
+        const hint = document.createElement("div");
+        hint.className = "rule-item";
+        hint.style.color = "var(--ink-muted)";
+        hint.textContent = `共 ${matched.length} 项，继续输入关键字缩小范围…`;
+        npiPickList.appendChild(hint);
+      }
+    }
+
+    async function ensureNpiProfilesLoaded() {
+      if (npiScannedList.length > 0) return;
+      try {
+        const list = await invoke("get_npi_profiles");
+        if (Array.isArray(list)) npiScannedList = list;
+      } catch {}
+    }
+
+    async function refreshNpiStatus() {
+      const el = $("npi-status");
+      el.classList.remove("status-red", "status-green");
+      const name = npiInput.value.trim();
+      if (!name) {
+        el.textContent = "当前状态：未选择程序";
+        return;
+      }
+      try {
+        const text = await invoke("npi_query_status", { name });
+        if (text.includes("禁用")) {
+          el.classList.add("status-red");
+        } else if (text.includes("允许")) {
+          el.classList.add("status-green");
+        }
+        el.textContent = text;
+      } catch {}
+    }
+
+    function setNpiTab(tab) {
+      const isPick = tab === "pick";
+      $("btn-npi-tab-pick").classList.toggle("active-tab", isPick);
+      $("btn-npi-tab-rules").classList.toggle("active-tab", !isPick);
+      $("npi-pick-list").hidden = !isPick;
+      $("npi-rules").hidden = isPick;
+    }
+
+    $("btn-npi-tab-pick").addEventListener("click", () => setNpiTab("pick"));
+    $("btn-npi-tab-rules").addEventListener("click", () => setNpiTab("rules"));
+
+    npiInput.addEventListener("focus", async () => {
+      await ensureNpiProfilesLoaded();
+      renderNpiPickList(npiInput.value);
+    });
+    npiInput.addEventListener("input", async () => {
+      refreshNpiStatus();
+      await ensureNpiProfilesLoaded();
+      renderNpiPickList(npiInput.value);
+    });
+    ensureNpiProfilesLoaded().then(() => renderNpiPickList(""));
+
+    await listen("npi-scanned", ({ payload }) => {
+      npiScannedList = Array.isArray(payload) ? payload : [];
+      renderNpiPickList(npiInput.value);
     });
     await listen("npi-rules", ({ payload }) => {
       renderNpiRules(payload);
+      refreshNpiStatus();
+    });
+    await listen("migrate-dest", ({ payload }) => {
+      if (payload && !$("input-clean-mig-dest").value) {
+        $("input-clean-mig-dest").value = payload;
+      }
     });
     await listen("apps-installed", ({ payload }) => {
       payload.forEach((v, i) => {

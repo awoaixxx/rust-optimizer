@@ -398,7 +398,10 @@ if ($LASTEXITCODE -ne 0) {
   if ($new) { powercfg /setactive $new }
 }
 $active = powercfg /getactivescheme
+powercfg /change monitor-timeout-ac 0
+powercfg /change monitor-timeout-dc 0
 Write-Output "当前电源计划: $active"
+Write-Output "已设置关闭显示器为「从不」（接通电源与使用电池均永不关闭）"
 "#,
     );
 }
@@ -1027,7 +1030,7 @@ fn build_transparent_ico(sizes: &[u32]) -> Vec<u8> {
 
     for &s in sizes {
         let xor_len = s * s * 4;
-        let and_row = ((s + 31) / 32) * 4;
+        let and_row = s.div_ceil(32) * 4;
         let and_len = and_row * s;
         let res_size = 40 + xor_len + and_len;
 
@@ -1191,7 +1194,491 @@ Write-Output "已设置开始菜单与 Windows 体验优化（关建议/商店�
     );
 }
 
-pub const STEP_COUNT: usize = 17;
+// ---------------------------------------------------------------- step 19: Windows activation (MAS AIO)
+fn windows_license_state() -> Option<(bool, String)> {
+    let (ok, out) = ps(
+        r#"
+$p = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationId='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue |
+  Where-Object { $_.LicenseStatus -eq 1 } | Select-Object -First 1
+if ($p) { Write-Output ("ACTIVE|" + [string]$p.Name) } else { Write-Output "INACTIVE" }
+"#,
+    );
+    if !ok {
+        return None;
+    }
+    for line in out.lines() {
+        let l = line.trim();
+        if let Some(name) = l.strip_prefix("ACTIVE|") {
+            return Some((true, name.trim().to_string()));
+        }
+        if l == "INACTIVE" {
+            return Some((false, String::new()));
+        }
+    }
+    None
+}
+
+pub fn step19_windows_activation(log: Log) {
+    if let Some((true, name)) = windows_license_state() {
+        let label = if name.is_empty() { "Windows".to_string() } else { name };
+        log(format!("  {label} 已激活，跳过"));
+        return;
+    }
+
+    if payload::MAS_AIO.is_empty() {
+        log("✘ MAS 激活脚本内置包缺失（构建时未放入 payloads/MAS_AIO.cmd）".into());
+        return;
+    }
+
+    // MAS refuses to run when launched from %TEMP%, so keep the extracted
+    // script in ProgramData instead of the shared temp directory used by
+    // the other embedded tools.
+    let program_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let dir = Path::new(&program_data).join("rust-optimizer").join("mas");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        log(format!("✘ 创建 MAS 运行目录失败: {e}"));
+        return;
+    }
+    let script_path = dir.join("MAS_AIO.cmd");
+    if let Err(e) = std::fs::write(&script_path, payload::MAS_AIO) {
+        log(format!("✘ 释放 MAS 激活脚本失败: {e}"));
+        return;
+    }
+    log(format!("  已释放 MAS 激活脚本: {}", script_path.display()));
+    log("  正在静默执行激活（HWID /HWID-NoEditionChange /S），不修改系统版本、不显示窗口...".into());
+
+    // MAS relaunches itself from Sysnative when started by a 32-bit process.
+    // Use the 64-bit cmd here so the child process (and our wait) is complete.
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let sysnative = Path::new(&sysroot).join("Sysnative").join("cmd.exe");
+    let cmd_exe = if sysnative.exists() {
+        sysnative
+    } else {
+        Path::new(&sysroot).join("System32").join("cmd.exe")
+    };
+
+    use std::os::windows::process::CommandExt;
+    let t0 = std::time::Instant::now();
+    let result = Command::new(&cmd_exe)
+        .raw_arg(format!(
+            "/d /c \"\"{}\" /HWID /HWID-NoEditionChange /S\"",
+            script_path.display()
+        ))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output();
+    let secs = t0.elapsed().as_secs_f64();
+    let exit_code = match result {
+        Ok(o) => o.status.code(),
+        Err(e) => {
+            log(format!("✘ 启动 MAS 激活脚本失败（耗时 {secs:.1}s）: {e}"));
+            return;
+        }
+    };
+    crate::logger::write_trace(
+        crate::logger::Level::Cmd,
+        &format!(
+            "exec MAS_AIO.cmd /HWID /HWID-NoEditionChange /S exit={exit_code:?} elapsed={secs:.2}s"
+        ),
+    );
+
+    // SPP/WMI can lag briefly behind the activation script; give the
+    // licensing state a few seconds to settle before reporting a failure.
+    let mut state = windows_license_state();
+    if matches!(state, Some((false, _))) {
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            state = windows_license_state();
+            if matches!(state, Some((true, _))) {
+                break;
+            }
+        }
+    }
+
+    match state {
+        Some((true, _)) => {
+            log(format!("✔ Windows 系统激活完成（HWID 数字许可证，耗时 {secs:.1}s）"));
+        }
+        Some((false, _)) => {
+            log(format!(
+                "✘ Windows 激活失败（MAS 退出码 {:?}，耗时 {secs:.1}s）；请确认系统为 Windows 10/11 且网络可用后重试",
+                exit_code.unwrap_or(-1)
+            ));
+        }
+        None => {
+            log(format!(
+                "▲ 注意: MAS 已执行（退出码 {:?}，耗时 {secs:.1}s），但无法读取激活状态，请稍后在系统设置中确认",
+                exit_code.unwrap_or(-1)
+            ));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- step 12: 设置显示器最高刷新率（位于显卡驱动安装之后）
+pub fn step_max_refresh_rate(log: Log) {
+    log_ps(
+        log,
+        r#"
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public class DisplayHz {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DISPLAY_DEVICE {
+    public int cb;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+    public int StateFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+  }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public short dmSpecVersion;
+    public short dmDriverVersion;
+    public short dmSize;
+    public short dmDriverExtra;
+    public int dmFields;
+    public int dmPositionX;
+    public int dmPositionY;
+    public int dmDisplayOrientation;
+    public int dmDisplayFixedOutput;
+    public short dmColor;
+    public short dmDuplex;
+    public short dmYResolution;
+    public short dmTTOption;
+    public short dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public short dmLogPixels;
+    public int dmBitsPerPel;
+    public int dmPelsWidth;
+    public int dmPelsHeight;
+    public int dmDisplayFlags;
+    public int dmDisplayFrequency;
+    public int dmICMMethod;
+    public int dmICMIntent;
+    public int dmMediaType;
+    public int dmDitherType;
+    public int dmReserved1;
+    public int dmReserved2;
+    public int dmPanningWidth;
+    public int dmPanningHeight;
+  }
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DEVMODE lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+}
+'@
+
+$CDS_UPDATEREGISTRY = 0x01
+$CDS_GLOBAL = 0x08
+$DM_DISPLAYFREQUENCY = 0x00400000
+$ATTACHED = 0x01
+$changed = 0
+
+for ($d = 0; $d -lt 16; $d++) {
+  $dd = New-Object DisplayHz+DISPLAY_DEVICE
+  $dd.cb = [System.Runtime.InteropServices.Marshal]::SizeOf($dd)
+  if (-not [DisplayHz]::EnumDisplayDevices($null, $d, [ref]$dd, 0)) { break }
+  if (($dd.StateFlags -band $ATTACHED) -eq 0) { continue }
+
+  $cur = New-Object DisplayHz+DEVMODE
+  $cur.dmSize = [short][System.Runtime.InteropServices.Marshal]::SizeOf($cur)
+  if (-not [DisplayHz]::EnumDisplaySettings($dd.DeviceName, -1, [ref]$cur)) { continue }
+
+  $best = $cur
+  $maxHz = $cur.dmDisplayFrequency
+  for ($m = 0; ; $m++) {
+    $dm = New-Object DisplayHz+DEVMODE
+    $dm.dmSize = $cur.dmSize
+    if (-not [DisplayHz]::EnumDisplaySettings($dd.DeviceName, $m, [ref]$dm)) { break }
+    if ($dm.dmPelsWidth -eq $cur.dmPelsWidth -and $dm.dmPelsHeight -eq $cur.dmPelsHeight -and $dm.dmBitsPerPel -eq $cur.dmBitsPerPel) {
+      if ($dm.dmDisplayFrequency -gt $maxHz) {
+        $maxHz = $dm.dmDisplayFrequency
+        $best = $dm
+      }
+    }
+  }
+
+  $res = "$($cur.dmPelsWidth)x$($cur.dmPelsHeight)"
+  if ($maxHz -gt $cur.dmDisplayFrequency) {
+    $best.dmFields = $best.dmFields -bor $DM_DISPLAYFREQUENCY
+    $rc = [DisplayHz]::ChangeDisplaySettingsEx($dd.DeviceName, [ref]$best, [IntPtr]::Zero, ($CDS_UPDATEREGISTRY -bor $CDS_GLOBAL), [IntPtr]::Zero)
+    if ($rc -eq 0) {
+      Write-Output "显示器 $($dd.DeviceName) ($res): 已设置为最高 ${maxHz}Hz（原 $($cur.dmDisplayFrequency)Hz）"
+      $changed++
+    } else {
+      Write-Output "显示器 $($dd.DeviceName) ($res): 切换 ${maxHz}Hz 失败 (返回码 $rc)"
+    }
+  } else {
+    Write-Output "显示器 $($dd.DeviceName) ($res): 当前已为最高刷新率 $($cur.dmDisplayFrequency)Hz，跳过"
+  }
+}
+"#,
+    );
+}
+
+// ---------------------------------------------------------------- step 20: 关闭 Windows Defender 防火墙（专用 / 公用 / 域网络）
+pub fn step20_disable_firewall(log: Log) {
+    log_ps(
+        log,
+        r#"
+try {
+  Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False -ErrorAction Stop
+  Write-Output "已关闭 Windows Defender 防火墙（专用 / 公用 / 域网络）"
+} catch {
+  $out = & netsh.exe advfirewall set allprofiles state off 2>&1
+  if ($LASTEXITCODE -eq 0) {
+    Write-Output "已通过 netsh 关闭所有配置文件的 Windows 防火墙"
+  } else {
+    Write-Output "关闭防火墙失败: $($out -join ' ')"
+  }
+}
+"#,
+    );
+}
+
+// ---------------------------------------------------------------- step 21: NVIDIA 控制面板优化
+pub fn step21_nvidia_control_panel(log: Log) {
+    use std::ffi::c_void;
+    use std::mem::{size_of, transmute, zeroed};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    // 1. 先检查 nvapi64.dll 是否存在（非 N 卡环境直接跳过）
+    let dll_w: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
+    let hmod = unsafe { LoadLibraryW(PCWSTR(dll_w.as_ptr())) };
+    let Ok(hmod) = hmod else {
+        log("  未检测到 NVIDIA 显卡驱动 (nvapi64.dll)，跳过".into());
+        return;
+    };
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NvSettingValue {
+        value_type: u32, // 0 = DWORD
+        u32_val: u32,
+        _pad: [u8; 4096],
+    }
+
+    #[repr(C)]
+    struct NvDrsSettingV1 {
+        version: u32,
+        setting_name: [u16; 2048],
+        setting_id: u32,
+        setting_type: u32,
+        setting_location: u32,
+        is_current_predefined: u32,
+        is_predefined_valid: u32,
+        predefined_value: NvSettingValue,
+        current_value: NvSettingValue,
+    }
+
+    let apply_drs = |settings: &[(u32, u32)]| -> Result<(), i32> {
+        unsafe {
+            let qi_addr = GetProcAddress(hmod, windows::core::s!("nvapi_QueryInterface")).ok_or(-1)?;
+            let qi: extern "C" fn(u32) -> *const c_void = transmute(qi_addr);
+            macro_rules! nv_fn {
+                ($id:expr, $ty:ty) => {{
+                    let p = qi($id);
+                    if p.is_null() {
+                        return Err(-2);
+                    }
+                    transmute::<*const c_void, $ty>(p)
+                }};
+            }
+            let init = nv_fn!(0x0150_E828, extern "C" fn() -> i32);
+            let create_sess = nv_fn!(0x0694_D52E, extern "C" fn(*mut *mut c_void) -> i32);
+            let dest_sess = nv_fn!(0xDAD9_CFF8, extern "C" fn(*mut c_void) -> i32);
+            let load_set = nv_fn!(0x375B_FD6B, extern "C" fn(*mut c_void) -> i32);
+            let save_set = nv_fn!(0xFCBC_7E14, extern "C" fn(*mut c_void) -> i32);
+            let get_base = nv_fn!(0xDA84_66A0, extern "C" fn(*mut c_void, *mut *mut c_void) -> i32);
+            let set_setting = nv_fn!(0x577D_D202, extern "C" fn(*mut c_void, *mut c_void, *const NvDrsSettingV1) -> i32);
+
+            let _ = init();
+            let mut sess: *mut c_void = std::ptr::null_mut();
+            let rc = create_sess(&mut sess);
+            if rc != 0 || sess.is_null() {
+                return Err(rc);
+            }
+            let res = (|| -> Result<(), i32> {
+                let rc = load_set(sess);
+                if rc != 0 {
+                    return Err(rc);
+                }
+                let mut base_prof: *mut c_void = std::ptr::null_mut();
+                let rc = get_base(sess, &mut base_prof);
+                if rc != 0 || base_prof.is_null() {
+                    return Err(rc);
+                }
+                for &(id, val) in settings {
+                    let mut st: NvDrsSettingV1 = zeroed();
+                    st.version = (1 << 16) | (size_of::<NvDrsSettingV1>() as u32);
+                    st.setting_id = id;
+                    st.setting_type = 0; // NVDRS_DWORD_TYPE
+                    st.current_value.value_type = 0;
+                    st.current_value.u32_val = val;
+                    let rc = set_setting(sess, base_prof, &st);
+                    if rc != 0 {
+                        return Err(rc);
+                    }
+                }
+                let rc = save_set(sess);
+                if rc != 0 {
+                    return Err(rc);
+                }
+                Ok(())
+            })();
+            let _ = dest_sess(sess);
+            res
+        }
+    };
+
+    // 第一步：先应用「通过预览调整图像设置 -> 侧重性能」基础预设并保存
+    // 0x00849955: 纹理过滤-各向异性采样优化=开(1)
+    // 0x002ECAF2: 纹理过滤-三线性优化=开(1)
+    // 0x0019BB68: 纹理过滤-负LOD偏移=允许(0)
+    // 0x00CE2691: 纹理过滤-质量=性能(1)
+    match apply_drs(&[
+        (0x0084_9955, 1),
+        (0x002E_CAF2, 1),
+        (0x0019_BB68, 0),
+        (0x00CE_2691, 1),
+    ]) {
+        Ok(()) => log("  1) 已应用「侧重性能」基础预设并保存".into()),
+        Err(e) => log(format!("  ▲ 应用「侧重性能」预设失败 (NVAPI={e})")),
+    }
+
+    // 第二步：再在全局「管理 3D 设置」中覆盖电源管理模式与纹理过滤质量
+    // 0x1057EB71: 电源管理模式 = 最高性能优先(1)
+    // 0x00CE2691: 纹理过滤-质量 = 高性能(2)
+    match apply_drs(&[
+        (0x1057_EB71, 1),
+        (0x00CE_2691, 2),
+    ]) {
+        Ok(()) => log("  2) 已设置管理 3D：电源管理模式=最高性能优先，纹理过滤质量=高性能".into()),
+        Err(e) => log(format!("  ▲ 修改管理 3D 设置失败 (NVAPI={e})")),
+    }
+
+    unsafe {
+        let _ = FreeLibrary(hmod);
+    }
+
+    // 第三步 & 第四步：配置 PhysX 处理器优先使用显卡 + 桌面尺寸和位置设为全屏缩放
+    log_ps(
+        log,
+        r#"
+# 3. PhysX 处理器选择显卡
+foreach ($p in 'HKLM:\SOFTWARE\NVIDIA Corporation\Global\PhysX','HKLM:\SOFTWARE\WOW6432Node\NVIDIA Corporation\Global\PhysX') {
+  New-Item -Path $p -Force | Out-Null
+  Set-ItemProperty -Path $p -Name 'PhysXHardware' -Type DWord -Value 1
+  Set-ItemProperty -Path $p -Name 'PhysxGpu' -Type DWord -Value 1
+  Set-ItemProperty -Path $p -Name 'SelectedDevice' -Type DWord -Value 1
+}
+Write-Output "3) 已设置 PhysX 处理器优先使用 NVIDIA 显卡"
+
+# 4. 调整桌面尺寸和位置 -> 缩放选择全屏 (Scaling=3 + DMDFO_STRETCH=1)
+$cfgRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration'
+if (Test-Path $cfgRoot) {
+  Get-ChildItem $cfgRoot -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { (Get-ItemProperty $_.PSPath -Name 'Scaling' -ErrorAction SilentlyContinue) -ne $null } |
+    ForEach-Object {
+      Set-ItemProperty -Path $_.PSPath -Name 'Scaling' -Type DWord -Value 3 -ErrorAction SilentlyContinue
+    }
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public class DispScale {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DISPLAY_DEVICE {
+    public int cb;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+    public int StateFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+  }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public short dmSpecVersion;
+    public short dmDriverVersion;
+    public short dmSize;
+    public short dmDriverExtra;
+    public int dmFields;
+    public int dmPositionX;
+    public int dmPositionY;
+    public int dmDisplayOrientation;
+    public int dmDisplayFixedOutput;
+    public short dmColor;
+    public short dmDuplex;
+    public short dmYResolution;
+    public short dmTTOption;
+    public short dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public short dmLogPixels;
+    public int dmBitsPerPel;
+    public int dmPelsWidth;
+    public int dmPelsHeight;
+    public int dmDisplayFlags;
+    public int dmDisplayFrequency;
+    public int dmICMMethod;
+    public int dmICMIntent;
+    public int dmMediaType;
+    public int dmDitherType;
+    public int dmReserved1;
+    public int dmReserved2;
+    public int dmPanningWidth;
+    public int dmPanningHeight;
+  }
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DEVMODE lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+}
+'@
+
+$DM_DISPLAYFIXEDOUTPUT = 0x20000000
+$DMDFO_STRETCH = 1
+$CDS_UPDATEREGISTRY = 0x01
+$CDS_GLOBAL = 0x08
+for ($d = 0; $d -lt 16; $d++) {
+  $dd = New-Object DispScale+DISPLAY_DEVICE
+  $dd.cb = [System.Runtime.InteropServices.Marshal]::SizeOf($dd)
+  if (-not [DispScale]::EnumDisplayDevices($null, $d, [ref]$dd, 0)) { break }
+  if (($dd.StateFlags -band 0x01) -eq 0) { continue }
+  $dm = New-Object DispScale+DEVMODE
+  $dm.dmSize = [short][System.Runtime.InteropServices.Marshal]::SizeOf($dm)
+  if (-not [DispScale]::EnumDisplaySettings($dd.DeviceName, -1, [ref]$dm)) { continue }
+  $dm.dmFields = $dm.dmFields -bor $DM_DISPLAYFIXEDOUTPUT
+  $dm.dmDisplayFixedOutput = $DMDFO_STRETCH
+  [void][DispScale]::ChangeDisplaySettingsEx($dd.DeviceName, [ref]$dm, [IntPtr]::Zero, ($CDS_UPDATEREGISTRY -bor $CDS_GLOBAL), [IntPtr]::Zero)
+}
+Write-Output "4) 已设置桌面尺寸和位置缩放模式为「全屏」"
+"#,
+    );
+}
+
+pub const STEP_COUNT: usize = 21;
 
 pub const STEP_NAMES: [&str; STEP_COUNT] = [
     "1. Defender 排除项添加全部盘符（含移动硬盘/U盘）",
@@ -1205,12 +1692,16 @@ pub const STEP_NAMES: [&str; STEP_COUNT] = [
     "9. 运行库修复（DirectX + VC++ + .NET，内置离线）",
     "10. 安装 WinRAR 6.02（内置指定安装包，静默）",
     "11. 显卡驱动检测安装（40系581.08/其他最新，联网）",
-    "12. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
-    "13. 用户文件夹迁移到 D 盘（无 D 盘则选其他固定盘，总目录「用户目录」）",
-    "14. 应用默认安装目录改到 D 盘（含商店新应用默认盘，保留 CommonFiles）",
-    "15. 去掉快捷方式箭头与图标小盾牌",
-    "16. 隐藏搜索栏 + 资源管理器显示此电脑 + 显示扩展名",
-    "17. 开始菜单与 Windows 体验优化（关推广/建议/聚焦/游戏录制等）",
+    "12. 设置显示器最高刷新率",
+    "13. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
+    "14. 用户文件夹迁移到 D 盘（无 D 盘则选其他固定盘，总目录「用户目录」）",
+    "15. 应用默认安装目录改到 D 盘（含商店新应用默认盘，保留 CommonFiles）",
+    "16. 去掉快捷方式箭头与图标小盾牌",
+    "17. 隐藏搜索栏 + 资源管理器显示此电脑 + 显示扩展名",
+    "18. 开始菜单与 Windows 体验优化（关推广/建议/聚焦/游戏录制等）",
+    "19. Windows 激活（MAS AIO HWID，静默）",
+    "20. 关闭 Windows Defender 防火墙（专用 / 公用 / 域网络）",
+    "21. N 卡控制面板优化（侧重性能/电源/纹理/PhysX/全屏缩放）",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1246,12 +1737,16 @@ pub const STEP_META: [StepMeta; STEP_COUNT] = [
     StepMeta { category: 2, label: "9. 离线运行库修复 (DX / VC++)" },
     StepMeta { category: 2, label: "10. 安装 WinRAR 6.02" },
     StepMeta { category: 3, label: "11. 显卡驱动检测安装" },
-    StepMeta { category: 3, label: "12. 主板 WiFi / 蓝牙驱动" },
-    StepMeta { category: 1, label: "13. 用户文件夹迁移到 D/其他盘" },
-    StepMeta { category: 1, label: "14. 应用默认安装目录改到非 C 盘" },
-    StepMeta { category: 1, label: "15. 去掉快捷方式箭头与小盾牌" },
-    StepMeta { category: 1, label: "16. 隐藏搜索栏 / 此电脑 / 扩展名" },
-    StepMeta { category: 1, label: "17. 开始菜单与 Windows 体验优化" },
+    StepMeta { category: 3, label: "12. 设置显示器最高刷新率" },
+    StepMeta { category: 3, label: "13. 主板 WiFi / 蓝牙驱动" },
+    StepMeta { category: 1, label: "14. 用户文件夹迁移到 D/其他盘" },
+    StepMeta { category: 1, label: "15. 应用默认安装目录改到非 C 盘" },
+    StepMeta { category: 1, label: "16. 去掉快捷方式箭头与小盾牌" },
+    StepMeta { category: 1, label: "17. 隐藏搜索栏 / 此电脑 / 扩展名" },
+    StepMeta { category: 1, label: "18. 开始菜单与 Windows 体验优化" },
+    StepMeta { category: 1, label: "19. Windows 激活（MAS AIO）" },
+    StepMeta { category: 0, label: "20. 关闭 Windows Defender 防火墙" },
+    StepMeta { category: 3, label: "21. N 卡控制面板性能与显示优化" },
 ];
 
 fn classify_line(line: &str) -> (bool, bool, bool, bool) {
@@ -1290,6 +1785,7 @@ fn classify_line(line: &str) -> (bool, bool, bool, bool) {
         || line.contains("已设置")
         || line.contains("安装完成")
         || line.contains("启用完成")
+        || line.contains("激活完成")
         || line.contains("当前电源计划");
     (failed, warning, skipped, success)
 }
@@ -1332,12 +1828,16 @@ pub fn run_step(index: usize, nvidia_app: bool, log: Log) -> StepOutcome {
         8 => step9_runtimes(&observer),
         9 => step11_winrar(&observer),
         10 => step12_gpu_driver(&observer, nvidia_app),
-        11 => step13_wireless_drivers(&observer),
-        12 => step14_move_user_folders(&observer),
-        13 => step15_default_install_dir(&observer),
-        14 => step15_remove_icon_overlays(&observer),
-        15 => step16_explorer_and_search(&observer),
-        16 => step17_windows_experience(&observer),
+        11 => step_max_refresh_rate(&observer),
+        12 => step13_wireless_drivers(&observer),
+        13 => step14_move_user_folders(&observer),
+        14 => step15_default_install_dir(&observer),
+        15 => step15_remove_icon_overlays(&observer),
+        16 => step16_explorer_and_search(&observer),
+        17 => step17_windows_experience(&observer),
+        18 => step19_windows_activation(&observer),
+        19 => step20_disable_firewall(&observer),
+        20 => step21_nvidia_control_panel(&observer),
         _ => {}
     }
     let secs = t0.elapsed().as_secs_f64();

@@ -28,6 +28,7 @@ fn main() {
                 }
                 let rec = tools::get_nvidia_recording_path();
                 let _ = handle.emit("rec-path", rec);
+                let _ = handle.emit("migrate-dest", tools::default_migrate_root());
                 let installed: Vec<bool> = (0..apps::APP_COUNT).map(apps::is_app_installed).collect();
                 let _ = handle.emit("apps-installed", installed);
             });
@@ -46,8 +47,19 @@ fn main() {
             commands::rec_migrate,
             commands::npi_prepare,
             commands::npi_open_gui,
+            commands::get_npi_profiles,
             commands::npi_scan,
+            commands::npi_query_status,
             commands::npi_apply,
+            commands::migrate_scan,
+            commands::inspect_migrate_folder,
+            commands::move_user_folders,
+            commands::migrate_check_status,
+            commands::migrate_folder,
+            commands::migrate_folders_batch,
+            commands::open_folder,
+            commands::clean_system_cache,
+            commands::scan_c_bloated,
             commands::get_log_export_text,
             commands::get_log_stats,
             commands::open_log_dir,

@@ -10,17 +10,7 @@
   <div class="app-shell">
     <!-- 左侧 macOS 悬浮液态玻璃侧边栏 -->
     <aside class="sidebar">
-      <div class="brand" data-tauri-drag-region>
-        <div class="brand-badge" data-tauri-drag-region>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-            <path d="M13.2 2.5 5.4 13.1h5.1l-1.3 8.4 7.9-10.7h-5.1z"/>
-          </svg>
-        </div>
-        <div class="brand-text" data-tauri-drag-region>
-          <div class="brand-name" data-tauri-drag-region>WinOptimizer</div>
-          <div class="brand-ver" id="app-version" data-tauri-drag-region>v1.0.0</div>
-        </div>
-      </div>
+      <div class="brand" data-tauri-drag-region></div>
 
       <nav class="nav" aria-label="主导航">
         <div class="nav-indicator" id="nav-indicator"></div>
@@ -52,6 +42,7 @@
       </nav>
 
       <div class="sidebar-foot">
+        <div class="brand-ver sidebar-ver" id="app-version">v1.0.0</div>
         <button class="repo-link" id="btn-repo" type="button" title="https://github.com/awoaixxx/rust-optimizer">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
             <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
@@ -102,7 +93,7 @@
             <div class="hero-progress" id="hero-progress" hidden>
               <div class="hero-progress-bar" id="hero-progress-bar"></div>
             </div>
-            <div class="hero-caption" id="hero-caption">已开启 17 / 17 项</div>
+            <div class="hero-caption" id="hero-caption">已开启 21 / 21 项</div>
           </div>
           <div class="hero-log" id="hero-log"></div>
         </section>
@@ -115,84 +106,152 @@
                 <button class="chip glass-btn" id="btn-apps-all" type="button">全选</button>
                 <button class="chip glass-btn" id="btn-apps-none" type="button">清空</button>
                 <label class="inline-toggle">
-                  <input type="checkbox" id="chk-apps-silent" />
+                  <input type="checkbox" id="chk-apps-silent" checked />
                   <span class="switch"></span>
                   <span>静默</span>
                 </label>
               </div>
               <div class="toolbar-right">
                 <span class="meta-text" id="apps-installed-meta">0 已安装</span>
-                <button class="primary-btn glass-btn" id="btn-apps-batch" type="button">安装 (14)</button>
+                <button class="primary-btn glass-btn" id="btn-apps-batch" type="button">安装 (22)</button>
               </div>
+            </div>
+            <div class="apps-search-row">
+              <input class="glass-input" id="input-apps-search" type="text" placeholder="搜索软件名称（支持拼音/关键字过滤）…" autocomplete="off" />
             </div>
             <div class="divider"></div>
             <div class="scroll-list" id="apps-list"></div>
           </div>
         </section>
 
-        <!-- 页面 3：工具（正常功能页） -->
+        <!-- 页面 3：工具（图标网格入口 + 对应功能子页面） -->
         <section class="page" id="page-tools">
-          <div class="tools-stack">
-            <div class="glass-card tool-card tool-row-card">
-              <div class="tool-info">
-                <div class="card-title">蓝屏分析 · Minidump / Event 1001</div>
-                <div class="card-sub" id="bsod-status">正在检测转储文件…</div>
+          <div class="tools-hub" id="tools-hub">
+            <div class="tools-grid">
+              <button class="glass-card tool-tile" data-tool="bsod" type="button">
+                <div class="tile-icon tone-blue">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2 4 5v6c0 5.2 3.4 9.9 8 11 4.6-1.1 8-5.8 8-11V5l-8-3z"/>
+                    <path d="M9.5 12h5M12 9.5v5"/>
+                  </svg>
+                </div>
+                <div class="tile-title">蓝屏分析</div>
+              </button>
+
+              <button class="glass-card tool-tile" data-tool="clean" type="button">
+                <div class="tile-icon tone-sage">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>
+                    <path d="M10 11v5M14 11v5"/>
+                  </svg>
+                </div>
+                <div class="tile-title">清理与迁移</div>
+              </button>
+
+              <button class="glass-card tool-tile" data-tool="nvidia" type="button">
+                <div class="tile-icon tone-amber">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="6" width="13" height="12" rx="2.5"/>
+                    <path d="m16 10 5-3v10l-5-3z"/>
+                  </svg>
+                </div>
+                <div class="tile-title">N 卡录制与覆盖层</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="tool-detail" id="tool-detail" hidden>
+            <div class="tool-detail-bar">
+              <button class="glass-btn sm-btn" id="btn-tool-back" type="button">← 返回工具</button>
+              <span class="card-title" id="tool-detail-title">工具详情</span>
+            </div>
+
+            <div class="glass-card tool-card tool-panel" data-tool-panel="bsod" hidden>
+              <div class="card-head">
+                <span class="card-title">蓝屏分析 · Minidump / Event 1001</span>
               </div>
+              <div class="card-sub" id="bsod-status">正在检测转储文件…</div>
               <div class="tool-actions">
                 <button class="glass-btn sm-btn strong" id="btn-bsod-scan" type="button">蓝屏分析</button>
                 <button class="glass-btn sm-btn" id="btn-bsod-open" type="button">打开转储</button>
               </div>
             </div>
 
-            <div class="glass-card tool-card">
+            <div class="glass-card tool-card tool-panel full-panel" data-tool-panel="clean" hidden>
               <div class="card-head">
-                <span class="card-title">NVIDIA App 录制路径迁移</span>
-                <span class="card-sub right-meta" id="rec-current">检测中…</span>
-              </div>
-              <div class="input-row">
-                <input class="glass-input" id="input-rec-path" type="text" placeholder="未检测到目录，可点击浏览选择" />
-                <button class="glass-btn sm-btn" id="btn-rec-browse" type="button">浏览</button>
-              </div>
-              <div class="card-foot">
-                <div class="foot-toggles">
-                  <label class="inline-toggle">
-                    <input type="checkbox" id="chk-rec-move" checked />
-                    <span class="switch"></span>
-                    <span>迁移文件</span>
-                  </label>
-                  <label class="inline-toggle">
-                    <input type="checkbox" id="chk-rec-temp" checked />
-                    <span class="switch"></span>
-                    <span>同步临时目录</span>
-                  </label>
-                </div>
+                <span class="card-title">系统垃圾与缓存清理</span>
                 <div class="tool-actions">
-                  <button class="glass-btn sm-btn" id="btn-rec-refresh" type="button">刷新</button>
-                  <button class="glass-btn sm-btn strong" id="btn-rec-apply" type="button">应用</button>
+                  <button class="glass-btn sm-btn strong" id="btn-clean-fast" type="button">清理缓存</button>
+                  <button class="glass-btn sm-btn" id="btn-clean-deep" type="button" title="包含 Windows.old 与 WinSxS 旧组件清理">深度清理</button>
+                  <button class="glass-btn sm-btn" id="btn-scan-c-hogs" type="button" title="按勾选盘符排查大文件夹">文件排查</button>
+                  <button class="glass-btn sm-btn" id="btn-scan-c-apps" type="button" title="扫描 C 盘可迁移软件目录">扫描软件</button>
                 </div>
+              </div>
+              <div class="card-sub" id="clean-status"></div>
+              <div class="drive-check-row" id="clean-drive-checks"></div>
+              <div class="rules-box inline-list" id="clean-hog-list"></div>
+              <div class="input-row">
+                <input class="glass-input" id="input-clean-mig-dest" type="text" placeholder="选择迁移目标目录（如 D:\软件迁移）" />
+                <button class="glass-btn sm-btn" id="btn-clean-mig-dest" type="button">选择目录</button>
+                <button class="glass-btn sm-btn strong" id="btn-clean-mig-go" type="button">一键迁移 (0)</button>
               </div>
             </div>
 
-            <div class="glass-card tool-card npi-card">
-              <div class="card-head">
-                <span class="card-title">NVIDIA 覆盖层开关 (NPI)</span>
-                <div class="tool-actions">
-                  <button class="glass-btn sm-btn" id="btn-npi-dl" type="button">释放工具</button>
-                  <button class="glass-btn sm-btn" id="btn-npi-open" type="button">打开 NPI</button>
+            <div class="tool-panel nvidia-stack" data-tool-panel="nvidia" hidden>
+              <div class="glass-card tool-card">
+                <div class="card-head">
+                  <span class="card-title">NVIDIA App 录制路径迁移</span>
+                  <span class="card-sub right-meta" id="rec-current">检测中…</span>
+                </div>
+                <div class="input-row">
+                  <input class="glass-input" id="input-rec-path" type="text" placeholder="未检测到目录，可点击浏览选择" />
+                  <button class="glass-btn sm-btn" id="btn-rec-browse" type="button">浏览</button>
+                </div>
+                <div class="card-foot">
+                  <div class="foot-toggles">
+                    <label class="inline-toggle">
+                      <input type="checkbox" id="chk-rec-move" checked />
+                      <span class="switch"></span>
+                      <span>迁移文件</span>
+                    </label>
+                    <label class="inline-toggle">
+                      <input type="checkbox" id="chk-rec-temp" checked />
+                      <span class="switch"></span>
+                      <span>同步临时目录</span>
+                    </label>
+                  </div>
+                  <div class="tool-actions">
+                    <button class="glass-btn sm-btn" id="btn-rec-refresh" type="button">刷新</button>
+                    <button class="glass-btn sm-btn strong" id="btn-rec-apply" type="button">应用</button>
+                  </div>
                 </div>
               </div>
-              <div class="input-row">
-                <input class="glass-input" id="input-npi-exe" type="text" placeholder="" />
-                <button class="glass-btn sm-btn" id="btn-npi-browse" type="button">选择</button>
-                <button class="glass-btn sm-btn" id="btn-npi-scan" type="button">扫描</button>
+
+              <div class="glass-card tool-card full-panel">
+                <div class="card-head">
+                  <span class="card-title">NVIDIA 覆盖层开关 (NPI)</span>
+                  <div class="tool-actions">
+                    <button class="glass-btn sm-btn" id="btn-npi-dl" type="button">释放工具</button>
+                    <button class="glass-btn sm-btn" id="btn-npi-open" type="button">打开 NPI</button>
+                  </div>
+                </div>
+                <div class="input-row">
+                  <input class="glass-input" id="input-npi-exe" type="text" placeholder="输入或从下方选择程序 / 游戏（支持实时搜索）" autocomplete="off" />
+                  <button class="glass-btn sm-btn" id="btn-npi-browse" type="button">选择</button>
+                </div>
+                <div class="seg-row">
+                  <button class="glass-btn sm-btn tint-red" id="btn-npi-disable" type="button">禁用</button>
+                  <button class="glass-btn sm-btn tint-blue" id="btn-npi-allow" type="button">允许</button>
+                  <button class="glass-btn sm-btn" id="btn-npi-default" type="button">默认</button>
+                </div>
+                <div class="card-sub" id="npi-status">当前状态：未选择程序</div>
+                <div class="inline-tabs">
+                  <button class="chip glass-btn active-tab" id="btn-npi-tab-pick" type="button">程序 / 游戏列表</button>
+                  <button class="chip glass-btn" id="btn-npi-tab-rules" type="button">已配置规则 (0)</button>
+                </div>
+                <div class="rules-box inline-list" id="npi-pick-list"></div>
+                <div class="rules-box inline-list" id="npi-rules" hidden></div>
               </div>
-              <div class="scan-chips" id="npi-scanned" hidden></div>
-              <div class="seg-row">
-                <button class="glass-btn sm-btn tint-red" id="btn-npi-disable" type="button">禁用</button>
-                <button class="glass-btn sm-btn tint-blue" id="btn-npi-allow" type="button">允许</button>
-                <button class="glass-btn sm-btn" id="btn-npi-default" type="button">默认</button>
-              </div>
-              <div class="rules-box" id="npi-rules"></div>
             </div>
           </div>
         </section>
@@ -221,7 +280,7 @@
       <div class="drawer-head">
         <div>
           <div class="card-title">优化项设置</div>
-          <div class="card-sub" id="opt-count-meta">17 / 17 已开启</div>
+          <div class="card-sub" id="opt-count-meta">21 / 21 已开启</div>
         </div>
         <button class="icon-btn sm-icon" id="btn-drawer-close" type="button" aria-label="关闭设置">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">

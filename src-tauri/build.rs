@@ -15,6 +15,7 @@ const FILES: &[(&str, &str)] = &[
     ("VC14_X86", "../payload/vc14_x86.exe"),
     ("VC14_X64", "../payload/vc14_x64.exe"),
     ("WINRAR_X64", "../payloads/WinRAR_6.02_Setup.exe"),
+    ("MAS_AIO", "../payloads/MAS_AIO.cmd"),
     ("APP_ICONS", "../assets/app_icons.bin"),
 ];
 

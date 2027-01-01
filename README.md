@@ -74,3 +74,13 @@ x86+x64 链。
 
 本地构建（Windows + Rust）：先跑 payload 下载脚本再 `cargo build --release`；
 不下 payload 也能编译，但第 9/10 项会日志提示内置包缺失。
+
+## Windows 静默激活（当前第 19 项）
+
+- 内置 `payloads/MAS_AIO.cmd`（MAS 3.14，SHA-256
+  `fdb7d70ae8a9577c5c6b0b2947ed93e664ac4e2c7a58bbf3db9abe9d2f6b9f01`），
+  运行时释放到 `%ProgramData%\rust-optimizer\mas\MAS_AIO.cmd`。
+- 以 `/HWID /HWID-NoEditionChange /S` 无窗口静默执行，不改变 Windows 版本；
+  执行前检测到系统已激活会直接跳过，执行后再读取系统许可状态校验结果。
+- HWID 数字许可证需要联网，且仅支持 Windows 10/11；该步骤默认随一键优化执行，
+  也可在优化项设置中单独执行。

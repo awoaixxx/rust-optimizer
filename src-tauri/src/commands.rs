@@ -67,6 +67,7 @@ pub struct InitState {
     pub npi_rules: Vec<NpiRuleInfo>,
     pub log_path: String,
     pub log_stats: (usize, usize, usize),
+    pub fixed_drives: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -165,6 +166,17 @@ pub fn get_init_state() -> InitState {
         npi_rules: current_rules(),
         log_path: logger::current_log_path().display().to_string(),
         log_stats: logger::stats(),
+        fixed_drives: tools::list_fixed_drives(),
+    }
+}
+
+fn is_parallel_safe_step(idx: usize, has_gpu_driver: bool) -> bool {
+    match idx {
+        // 纯注册表/独立策略项（不重启 Explorer、不触发 MSI 安装互斥）
+        0 | 1 | 2 | 5 | 6 | 7 | 14 | 17 | 19 => true,
+        // 刷新率与 N 卡控制面板优化仅在未同时勾选显卡驱动安装时可并发
+        11 | 20 => !has_gpu_driver,
+        _ => false,
     }
 }
 
@@ -179,33 +191,84 @@ pub fn run_opt_steps(app: AppHandle, steps: Vec<usize>, nvidia_app: bool) {
         return;
     }
     std::thread::spawn(move || {
-        let mut ok = 0usize;
-        let mut skip = 0usize;
-        let mut issue = 0usize;
-        for (pos, idx) in steps.into_iter().enumerate() {
+        use std::collections::VecDeque;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+
+        let has_gpu_driver = steps.contains(&10);
+        let mut parallel_steps = Vec::new();
+        let mut seq_steps = Vec::new();
+        for idx in steps {
+            if is_parallel_safe_step(idx, has_gpu_driver) {
+                parallel_steps.push(idx);
+            } else {
+                seq_steps.push(idx);
+            }
+        }
+
+        let ok_count = AtomicUsize::new(0);
+        let skip_count = AtomicUsize::new(0);
+        let issue_count = AtomicUsize::new(0);
+        let done_count = AtomicUsize::new(0);
+
+        let record_outcome = |outcome: StepOutcome| {
+            match outcome {
+                StepOutcome::Success => ok_count.fetch_add(1, Ordering::Relaxed),
+                StepOutcome::Skipped => skip_count.fetch_add(1, Ordering::Relaxed),
+                StepOutcome::Warning | StepOutcome::Failed => issue_count.fetch_add(1, Ordering::Relaxed),
+            };
+            let finished = done_count.fetch_add(1, Ordering::Relaxed) + 1;
             let _ = app.emit(
                 "job-progress",
                 ProgressPayload {
-                    done: pos,
+                    done: finished,
+                    total,
+                    label: format!("已完成 {finished}/{total}"),
+                },
+            );
+        };
+
+        if !parallel_steps.is_empty() {
+            let n = parallel_steps.len();
+            let workers = n.min(6);
+            emit_log(
+                &app,
+                &format!("▶ 并发执行 {n} 项独立系统优化（{workers} 线程加速中）…"),
+            );
+            let queue = Mutex::new(VecDeque::from(parallel_steps));
+            std::thread::scope(|s| {
+                for _ in 0..workers {
+                    s.spawn(|| {
+                        while let Some(idx) = {
+                            let mut guard = queue.lock().unwrap();
+                            guard.pop_front()
+                        } {
+                            let outcome =
+                                tasks::run_step(idx, nvidia_app, &|msg| emit_log(&app, &msg));
+                            record_outcome(outcome);
+                        }
+                    });
+                }
+            });
+        }
+
+        for idx in seq_steps {
+            let cur = done_count.load(Ordering::Relaxed);
+            let _ = app.emit(
+                "job-progress",
+                ProgressPayload {
+                    done: cur,
                     total,
                     label: format!("正在执行第 {} / {STEP_COUNT} 项", idx + 1),
                 },
             );
             let outcome = tasks::run_step(idx, nvidia_app, &|msg| emit_log(&app, &msg));
-            match outcome {
-                StepOutcome::Success => ok += 1,
-                StepOutcome::Skipped => skip += 1,
-                StepOutcome::Warning | StepOutcome::Failed => issue += 1,
-            }
-            let _ = app.emit(
-                "job-progress",
-                ProgressPayload {
-                    done: pos + 1,
-                    total,
-                    label: format!("已完成 {}/{total}", pos + 1),
-                },
-            );
+            record_outcome(outcome);
         }
+
+        let ok = ok_count.load(Ordering::Relaxed);
+        let skip = skip_count.load(Ordering::Relaxed);
+        let issue = issue_count.load(Ordering::Relaxed);
         emit_log(
             &app,
             &format!("全部完成：成功 {ok}，跳过 {skip}，异常/提示 {issue}。"),
@@ -360,6 +423,16 @@ pub fn npi_scan(app: AppHandle) {
 }
 
 #[tauri::command]
+pub fn get_npi_profiles() -> Vec<String> {
+    tools::enum_npi_profiles()
+}
+
+#[tauri::command]
+pub fn npi_query_status(name: String) -> String {
+    tools::query_overlay_status(&name)
+}
+
+#[tauri::command]
 pub fn npi_apply(app: AppHandle, exe: String, mode: String) {
     let parsed = match mode.as_str() {
         "disable" => OverlayMode::Disable,
@@ -372,6 +445,142 @@ pub fn npi_apply(app: AppHandle, exe: String, mode: String) {
     std::thread::spawn(move || {
         tools::apply_overlay_rule(&exe, parsed, &|msg| emit_log(&app, &msg));
         let _ = app.emit("npi-rules", current_rules());
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn migrate_scan(app: AppHandle) {
+    if !try_begin_job(&app, "正在扫描 C 盘软件目录…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let dest = tools::default_migrate_root();
+        let list = tools::scan_migrate_candidates();
+        let count = list.len();
+        emit_log(&app, &format!("扫描到 {count} 个可迁移 C 盘软件目录"));
+        let _ = app.emit("migrate-dest", dest);
+        let _ = app.emit("clean-hogs", list);
+        let _ = app.emit("clean-status", format!("✔ 已扫描 C 盘软件目录：发现 {count} 个可迁移项"));
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn inspect_migrate_folder(path: String) -> Result<tools::MigrateItem, String> {
+    tools::inspect_manual_migrate_folder(&path)
+}
+
+#[tauri::command]
+pub fn move_user_folders(app: AppHandle) {
+    if !try_begin_job(&app, "正在移动文档 / 下载 / 图片等用户文件夹…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        emit_log(&app, "▶ 开始一键移动用户文件夹（桌面 / 文档 / 下载 / 图片 / 视频 / 音乐）…");
+        crate::tasks::step14_move_user_folders(&|msg| emit_log(&app, &msg));
+        let _ = app.emit(
+            "clean-status",
+            "✔ 用户文件夹（桌面 / 文档 / 下载 / 图片 / 视频 / 音乐）迁移完成",
+        );
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn open_folder(path: String) {
+    let clean = path.trim();
+    if !clean.is_empty() {
+        let _ = std::process::Command::new("explorer.exe").arg(clean).spawn();
+    }
+}
+
+#[tauri::command]
+pub fn migrate_check_status(path: String) -> String {
+    tools::check_folder_junction_status(&path)
+}
+
+#[tauri::command]
+pub fn migrate_folder(app: AppHandle, src: String, dest_parent: String) {
+    if !try_begin_job(&app, "正在迁移文件夹并建立目录连接…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let ok = tools::migrate_folder_with_junction(&src, &dest_parent, &|msg| emit_log(&app, &msg));
+        if ok {
+            let st = tools::check_folder_junction_status(&src);
+            let _ = app.emit("migrate-done", (src, st));
+        }
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn migrate_folders_batch(app: AppHandle, srcs: Vec<String>, dest_parent: String) {
+    if srcs.is_empty() {
+        emit_log(&app, "请先勾选至少 1 个要迁移的文件夹。");
+        return;
+    }
+    let total = srcs.len();
+    if !try_begin_job(&app, &format!("正在批量迁移 {total} 个文件夹…"), total) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut ok_count = 0usize;
+        for (pos, src) in srcs.into_iter().enumerate() {
+            let _ = app.emit(
+                "job-progress",
+                ProgressPayload {
+                    done: pos,
+                    total,
+                    label: format!("正在迁移 {}/{total}", pos + 1),
+                },
+            );
+            if tools::migrate_folder_with_junction(&src, &dest_parent, &|msg| emit_log(&app, &msg)) {
+                ok_count += 1;
+                let st = tools::check_folder_junction_status(&src);
+                let _ = app.emit("clean-hog-migrated", (src, st));
+            }
+        }
+        let _ = app.emit(
+            "clean-status",
+            format!("✔ 批量迁移完成：成功 {ok_count} / {total} 个目录"),
+        );
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+static CLEAN_RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn clean_system_cache(app: AppHandle, deep: bool) {
+    if CLEAN_RUNNING.swap(true, Ordering::SeqCst) {
+        emit_log(&app, "后台垃圾清理正在进行中，请稍候…");
+        return;
+    }
+    std::thread::spawn(move || {
+        let summary = tools::run_system_cleanup(deep, &|msg| emit_log(&app, &msg));
+        let _ = app.emit("clean-status", summary);
+        CLEAN_RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn scan_c_bloated(app: AppHandle, drives: Option<Vec<String>>) {
+    if !try_begin_job(&app, "正在排查大文件夹…", 1) {
+        return;
+    }
+    let target_drives = drives.unwrap_or_default();
+    std::thread::spawn(move || {
+        let list = tools::scan_drives_bloated_folders(&target_drives, &|msg| emit_log(&app, &msg));
+        let count = list.len();
+        let _ = app.emit("clean-hogs", list);
+        let _ = app.emit("clean-status", format!("✔ 文件排查完成：发现 {count} 个大文件夹"));
         let _ = app.emit("job-done", ());
         RUNNING.store(false, Ordering::SeqCst);
     });
