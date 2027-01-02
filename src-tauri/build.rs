@@ -57,19 +57,38 @@ fn pack_tree(dir: &Path) -> Vec<u8> {
     buf
 }
 
-fn compress(name: &str, raw: Vec<u8>, out_dir: &Path) -> String {
+fn compress(name: &str, src_path: &Path, is_dir: bool, out_dir: &Path, level: i32) -> String {
+    let dest = out_dir.join(format!("{name}-{level}.zst"));
+    let src_mtime = std::fs::metadata(src_path).and_then(|m| m.modified()).ok();
+    let dest_meta = std::fs::metadata(&dest).ok();
+    let up_to_date = match (is_dir, src_mtime, dest_meta) {
+        (false, Some(sm), Some(dm)) if dm.len() > 0 => {
+            dm.modified().map(|dmt| dmt >= sm).unwrap_or(false)
+        }
+        _ => false,
+    };
+    if up_to_date {
+        return format!(
+            "pub static {name}: &[u8] = include_bytes!(r#\"{}\"#);\n",
+            dest.display()
+        );
+    }
+    let raw = if is_dir {
+        pack_tree(src_path)
+    } else {
+        std::fs::read(src_path).unwrap_or_default()
+    };
     if raw.is_empty() {
         println!("cargo:warning=payload {name}: MISSING (empty)");
         return format!("pub static {name}: &[u8] = &[];\n");
     }
-    let packed = zstd::bulk::compress(&raw, 22).expect("zstd compress payload");
+    let packed = zstd::bulk::compress(&raw, level).expect("zstd compress payload");
     println!(
-        "cargo:warning=payload {name}: {} -> {} bytes ({:.1}%)",
+        "cargo:warning=payload {name} (zstd-{level}): {} -> {} bytes ({:.1}%)",
         raw.len(),
         packed.len(),
         packed.len() as f64 * 100.0 / raw.len() as f64
     );
-    let dest = out_dir.join(format!("{name}.zst"));
     std::fs::write(&dest, &packed).unwrap();
     format!(
         "pub static {name}: &[u8] = include_bytes!(r#\"{}\"#);\n",
@@ -110,24 +129,23 @@ fn main() {
 
     // Compress embedded payloads into OUT_DIR/payload.rs
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let mut jobs: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut jobs: Vec<(String, PathBuf, bool)> = Vec::new();
     for (var, path) in FILES {
         println!("cargo:rerun-if-changed={path}");
-        jobs.push((
-            var.to_string(),
-            std::fs::read(path).unwrap_or_default(),
-        ));
+        jobs.push((var.to_string(), PathBuf::from(path), false));
     }
     for (var, dir) in TREES {
         println!("cargo:rerun-if-changed={dir}");
-        jobs.push((var.to_string(), pack_tree(Path::new(dir))));
+        jobs.push((var.to_string(), PathBuf::from(dir), true));
     }
 
+    let is_release = std::env::var("PROFILE").map(|p| p == "release").unwrap_or(false);
+    let zstd_level = if is_release { 22 } else { 3 };
     let handles: Vec<_> = jobs
         .into_iter()
-        .map(|(name, raw)| {
+        .map(|(name, src_path, is_dir)| {
             let out = out_dir.clone();
-            std::thread::spawn(move || compress(&name, raw, &out))
+            std::thread::spawn(move || compress(&name, &src_path, is_dir, &out, zstd_level))
         })
         .collect();
     let mut code = String::new();

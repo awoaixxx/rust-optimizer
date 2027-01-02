@@ -483,7 +483,7 @@ $jsonCandidates = @(
 foreach ($jp in $jsonCandidates) {{
   if (Test-Path $jp) {{
     try {{
-      $obj = Get-Content $jp -Raw | ConvertFrom-Json
+      $obj = Get-Content $jp -Raw -Encoding UTF8 | ConvertFrom-Json
       if ($null -ne $obj.settings -and $null -ne $obj.settings.galleryPath) {{
         $obj.settings.galleryPath = '{escaped_target}'
       }} elseif ($null -ne $obj.galleryPath) {{
@@ -496,8 +496,9 @@ foreach ($jp in $jsonCandidates) {{
           $obj.tempFilePath = '{escaped_temp}'
         }}
       }}
-      $obj | ConvertTo-Json -Depth 10 | Set-Content -Path $jp -Encoding UTF8
-      Write-Output "已同步更新配置文件: $jp"
+      $jsonText = $obj | ConvertTo-Json -Depth 10
+      [System.IO.File]::WriteAllText($jp, $jsonText, (New-Object System.Text.UTF8Encoding $false))
+      Write-Output "已同步更新配置文件（UTF-8 无 BOM）: $jp"
     }} catch {{
       Write-Output "更新 $jp 失败: $($_.Exception.Message)"
     }}
@@ -704,11 +705,6 @@ pub fn load_overlay_rules() -> Vec<(String, OverlayMode)> {
 
 fn save_overlay_rule(exe_name: &str, mode: OverlayMode) {
     let mut rules = load_overlay_rules();
-    let mode_key = match mode {
-        OverlayMode::Disable => "disable",
-        OverlayMode::Whitelist => "whitelist",
-        OverlayMode::Default => "default",
-    };
     if let Some(pos) = rules.iter().position(|(e, _)| e.eq_ignore_ascii_case(exe_name)) {
         rules[pos] = (exe_name.to_string(), mode);
     } else {
@@ -723,261 +719,22 @@ fn save_overlay_rule(exe_name: &str, mode: OverlayMode) {
         };
         out.push_str(&format!("{e}|{mk}\n"));
     }
-    let _ = mode_key;
     let _ = std::fs::write(rules_file_path(), out);
 }
 
-/// Query NVIDIA DRS via nvapi64.dll to find the existing profile name that owns `exe_name`.
+/// Query NVIDIA DRS via shared `nv_drs` helper to find the existing profile name that owns `exe_name`.
 fn find_existing_npi_profile(exe_name: &str) -> Option<String> {
-    use std::ffi::c_void;
-    use std::mem::{size_of, transmute, zeroed};
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::FreeLibrary;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-    #[repr(C)]
-    struct NvDrsApplicationV1 {
-        version: u32,
-        is_predefined: u32,
-        app_name: [u16; 2048],
-        user_friendly_name: [u16; 2048],
-        launcher: [u16; 2048],
-    }
-
-    #[repr(C)]
-    struct NvDrsProfile {
-        version: u32,
-        profile_name: [u16; 2048],
-        gpu_support: u32,
-        is_predefined: u32,
-        num_of_apps: u32,
-        num_of_settings: u32,
-    }
-
-    unsafe {
-        let dll_w: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
-        let Ok(hmod) = LoadLibraryW(PCWSTR(dll_w.as_ptr())) else {
-            return None;
-        };
-        let res = (|| -> Option<String> {
-            let qi_addr = GetProcAddress(hmod, windows::core::s!("nvapi_QueryInterface"))?;
-            let qi: extern "C" fn(u32) -> *const c_void = transmute(qi_addr);
-            macro_rules! nv_fn {
-                ($id:expr, $ty:ty) => {{
-                    let p = qi($id);
-                    if p.is_null() {
-                        return None;
-                    }
-                    transmute::<*const c_void, $ty>(p)
-                }};
-            }
-
-            let init = nv_fn!(0x0150E828, extern "C" fn() -> i32);
-            let create_sess = nv_fn!(0x0694D52E, extern "C" fn(*mut *mut c_void) -> i32);
-            let load_set = nv_fn!(0x375DBD6B, extern "C" fn(*mut c_void) -> i32);
-            let find_app = nv_fn!(
-                0xEEE566B2,
-                extern "C" fn(*mut c_void, *const u16, *mut *mut c_void, *mut NvDrsApplicationV1) -> i32
-            );
-            let get_prof = nv_fn!(
-                0x61CD6FD6,
-                extern "C" fn(*mut c_void, *mut c_void, *mut NvDrsProfile) -> i32
-            );
-            let dest_sess = nv_fn!(0xDAD9CFF8, extern "C" fn(*mut c_void) -> i32);
-
-            if init() != 0 {
-                return None;
-            }
-            let mut sess: *mut c_void = std::ptr::null_mut();
-            if create_sess(&mut sess) != 0 || sess.is_null() {
-                return None;
-            }
-            let found = if load_set(sess) == 0 {
-                let exe_w: Vec<u16> = exe_name.encode_utf16().chain(std::iter::once(0)).collect();
-                let mut h_prof: *mut c_void = std::ptr::null_mut();
-                let mut app: NvDrsApplicationV1 = zeroed();
-                app.version = (1 << 16) | (size_of::<NvDrsApplicationV1>() as u32);
-                if find_app(sess, exe_w.as_ptr(), &mut h_prof, &mut app) == 0 && !h_prof.is_null() {
-                    let mut prof: NvDrsProfile = zeroed();
-                    prof.version = (1 << 16) | (size_of::<NvDrsProfile>() as u32);
-                    if get_prof(sess, h_prof, &mut prof) == 0 {
-                        let end = prof.profile_name.iter().position(|&c| c == 0).unwrap_or(prof.profile_name.len());
-                        let name = String::from_utf16_lossy(&prof.profile_name[..end]).trim().to_string();
-                        if name.is_empty() { None } else { Some(name) }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let _ = dest_sess(sess);
-            found
-        })();
-        let _ = FreeLibrary(hmod);
-        res
-    }
+    crate::nv_drs::find_existing_profile(exe_name)
 }
 
-/// Enumerate all Profile names from NVIDIA DRS (identical to nvidiaProfileInspector's Profiles list).
+/// Enumerate all Profile names from NVIDIA DRS (cached).
 pub fn enum_npi_profiles() -> Vec<String> {
-    use std::ffi::c_void;
-    use std::mem::{size_of, transmute, zeroed};
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::FreeLibrary;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-    #[repr(C)]
-    struct NvDrsProfile {
-        version: u32,
-        profile_name: [u16; 2048],
-        gpu_support: u32,
-        is_predefined: u32,
-        num_of_apps: u32,
-        num_of_settings: u32,
-    }
-
-    unsafe {
-        let dll_w: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
-        let Ok(hmod) = LoadLibraryW(PCWSTR(dll_w.as_ptr())) else {
-            return Vec::new();
-        };
-        let list = (|| -> Vec<String> {
-            let Some(qi_addr) = GetProcAddress(hmod, windows::core::s!("nvapi_QueryInterface")) else {
-                return Vec::new();
-            };
-            let qi: extern "C" fn(u32) -> *const c_void = transmute(qi_addr);
-            macro_rules! nv_fn {
-                ($id:expr, $ty:ty) => {{
-                    let p = qi($id);
-                    if p.is_null() {
-                        return Vec::new();
-                    }
-                    transmute::<*const c_void, $ty>(p)
-                }};
-            }
-
-            let init = nv_fn!(0x0150E828, extern "C" fn() -> i32);
-            let create_sess = nv_fn!(0x0694D52E, extern "C" fn(*mut *mut c_void) -> i32);
-            let load_set = nv_fn!(0x375DBD6B, extern "C" fn(*mut c_void) -> i32);
-            let enum_prof = nv_fn!(0xBC371EE0, extern "C" fn(*mut c_void, u32, *mut *mut c_void) -> i32);
-            let get_prof = nv_fn!(0x61CD6FD6, extern "C" fn(*mut c_void, *mut c_void, *mut NvDrsProfile) -> i32);
-            let dest_sess = nv_fn!(0xDAD9CFF8, extern "C" fn(*mut c_void) -> i32);
-
-            if init() != 0 {
-                return Vec::new();
-            }
-            let mut sess: *mut c_void = std::ptr::null_mut();
-            if create_sess(&mut sess) != 0 || sess.is_null() {
-                return Vec::new();
-            }
-            let mut out = Vec::new();
-            if load_set(sess) == 0 {
-                let mut idx: u32 = 0;
-                loop {
-                    let mut h_prof: *mut c_void = std::ptr::null_mut();
-                    if enum_prof(sess, idx, &mut h_prof) != 0 || h_prof.is_null() {
-                        break;
-                    }
-                    let mut prof: NvDrsProfile = zeroed();
-                    prof.version = (1 << 16) | (size_of::<NvDrsProfile>() as u32);
-                    if get_prof(sess, h_prof, &mut prof) == 0 {
-                        let end = prof.profile_name.iter().position(|&c| c == 0).unwrap_or(prof.profile_name.len());
-                        let name = String::from_utf16_lossy(&prof.profile_name[..end]).trim().to_string();
-                        if !name.is_empty() {
-                            out.push(name);
-                        }
-                    }
-                    idx += 1;
-                }
-            }
-            let _ = dest_sess(sess);
-            out.sort_by_key(|a| a.to_ascii_lowercase());
-            out.dedup();
-            out
-        })();
-        let _ = FreeLibrary(hmod);
-        list
-    }
+    crate::nv_drs::enum_profiles()
 }
 
-/// Find the first executable name inside an existing NVIDIA DRS profile, if any.
+/// Find the first executable name inside an existing NVIDIA DRS profile, if any (cached).
 fn find_first_exe_in_profile(profile_name: &str) -> Option<String> {
-    use std::ffi::c_void;
-    use std::mem::{size_of, transmute, zeroed};
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::FreeLibrary;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-    #[repr(C)]
-    struct NvDrsApplicationV1 {
-        version: u32,
-        is_predefined: u32,
-        app_name: [u16; 2048],
-        user_friendly_name: [u16; 2048],
-        launcher: [u16; 2048],
-    }
-
-    unsafe {
-        let dll_w: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
-        let Ok(hmod) = LoadLibraryW(PCWSTR(dll_w.as_ptr())) else {
-            return None;
-        };
-        let found = (|| -> Option<String> {
-            let qi_addr = GetProcAddress(hmod, windows::core::s!("nvapi_QueryInterface"))?;
-            let qi: extern "C" fn(u32) -> *const c_void = transmute(qi_addr);
-            macro_rules! nv_fn {
-                ($id:expr, $ty:ty) => {{
-                    let p = qi($id);
-                    if p.is_null() {
-                        return None;
-                    }
-                    transmute::<*const c_void, $ty>(p)
-                }};
-            }
-
-            let init = nv_fn!(0x0150E828, extern "C" fn() -> i32);
-            let create_sess = nv_fn!(0x0694D52E, extern "C" fn(*mut *mut c_void) -> i32);
-            let load_set = nv_fn!(0x375DBD6B, extern "C" fn(*mut c_void) -> i32);
-            let find_prof = nv_fn!(0x7E4A9A0B, extern "C" fn(*mut c_void, *const u16, *mut *mut c_void) -> i32);
-            let enum_apps = nv_fn!(
-                0x7FA2173A,
-                extern "C" fn(*mut c_void, *mut c_void, u32, *mut u32, *mut NvDrsApplicationV1) -> i32
-            );
-            let dest_sess = nv_fn!(0xDAD9CFF8, extern "C" fn(*mut c_void) -> i32);
-
-            if init() != 0 {
-                return None;
-            }
-            let mut sess: *mut c_void = std::ptr::null_mut();
-            if create_sess(&mut sess) != 0 || sess.is_null() {
-                return None;
-            }
-            let mut out = None;
-            if load_set(sess) == 0 {
-                let prof_w: Vec<u16> = profile_name.encode_utf16().chain(std::iter::once(0)).collect();
-                let mut h_prof: *mut c_void = std::ptr::null_mut();
-                if find_prof(sess, prof_w.as_ptr(), &mut h_prof) == 0 && !h_prof.is_null() {
-                    let mut count: u32 = 1;
-                    let mut app: NvDrsApplicationV1 = zeroed();
-                    app.version = (1 << 16) | (size_of::<NvDrsApplicationV1>() as u32);
-                    if enum_apps(sess, h_prof, 0, &mut count, &mut app) == 0 && count > 0 {
-                        let end = app.app_name.iter().position(|&c| c == 0).unwrap_or(app.app_name.len());
-                        let s = String::from_utf16_lossy(&app.app_name[..end]).trim().to_string();
-                        if !s.is_empty() {
-                            out = Some(s);
-                        }
-                    }
-                }
-            }
-            let _ = dest_sess(sess);
-            out
-        })();
-        let _ = FreeLibrary(hmod);
-        found
-    }
+    crate::nv_drs::find_first_exe_in_profile(profile_name)
 }
 
 pub fn query_overlay_status(name_input: &str) -> String {
@@ -1031,17 +788,15 @@ pub fn apply_overlay_rule(exe_input: &str, mode: OverlayMode, log: Log) -> bool 
         let stem = exe_name
             .trim_end_matches(".exe")
             .trim_end_matches(".EXE");
-        let pname = if let Some(existing) = find_existing_npi_profile(&exe_name) {
-            log(format!("▶ 检测到 {exe_name} 已归属官方/现有配置 [{existing}]，将直接写入该配置"));
-            existing
+        if let Some(existing) = find_existing_npi_profile(&exe_name) {
+            log(format!("▶ 检测到 {exe_name} 已归属官方/现有配置 [{existing}]，将直接合并设置（保留原可执行文件列表）"));
+            (existing, None, exe_name)
         } else {
-            format!("OverlayRule_{stem}")
-        };
-        (pname, Some(exe_name.clone()), exe_name)
+            (format!("OverlayRule_{stem}"), Some(exe_name.clone()), exe_name)
+        }
     } else {
         let pname = raw.to_string();
-        let first_exe = find_first_exe_in_profile(&pname);
-        (pname.clone(), first_exe, pname)
+        (pname.clone(), None, pname)
     };
 
     let safe_file_stem: String = profile_name
@@ -1189,7 +944,7 @@ fn is_reparse_point(p: &Path) -> bool {
 
 fn dir_size_bytes(dir: &Path, depth: usize) -> u64 {
     use std::os::windows::fs::MetadataExt;
-    if depth > 8 || is_reparse_point(dir) {
+    if depth > 20 || is_reparse_point(dir) {
         return 0;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1403,7 +1158,8 @@ pub fn run_system_cleanup(deep: bool, log: Log) -> String {
     let script = format!(
         r#"
 $deep = {deep_flag}
-$before = (Get-PSDrive C).Free
+$sysDriveLetter = $env:SystemDrive.TrimEnd('\').TrimEnd(':')
+$before = (Get-PSDrive $sysDriveLetter).Free
 
 function Clean-Dir($path, $label) {{
   if (Test-Path $path) {{
@@ -1531,11 +1287,11 @@ if ($deep) {{
   }}
 }}
 
-$after = (Get-PSDrive C).Free
+$after = (Get-PSDrive $sysDriveLetter).Free
 $freedMb = [Math]::Max(0, [Math]::Round(($after - $before) / 1MB, 1))
 $freedStr = if ($freedMb -ge 1024) {{ "$([Math]::Round($freedMb / 1024, 2)) GB" }} else {{ "$freedMb MB" }}
 $freeGb = [Math]::Round($after / 1GB, 1)
-Write-Output "CLEAN_SUMMARY:本次共释放约 $freedStr（C 盘当前可用 $freeGb GB）"
+Write-Output "CLEAN_SUMMARY:本次共释放约 $freedStr（$($env:SystemDrive) 盘当前可用 $freeGb GB）"
 "#,
         deep_flag = if deep { "$true" } else { "$false" }
     );
@@ -1753,9 +1509,18 @@ pub fn migrate_folder_with_junction(src_str: &str, dest_parent_str: &str, log: L
     }
     if dest.exists() {
         if dest.is_dir() {
-            log(format!("▶ 目标目录已存在同名文件夹，将直接覆盖写入: {dest_str}"));
+            let has_files = std::fs::read_dir(&dest)
+                .map(|mut it| it.next().is_some())
+                .unwrap_or(false);
+            if has_files {
+                log(format!(
+                    "▲ 安全拦截：目标目录已存在且非空 ({dest_str})，为避免静默覆盖旧文件，请先清理或更换目标目录。"
+                ));
+                return false;
+            }
         } else {
-            let _ = std::fs::remove_file(&dest);
+            log(format!("✘ 目标路径是同名文件而非目录: {dest_str}"));
+            return false;
         }
     }
     if let Err(e) = std::fs::create_dir_all(&dest) {
@@ -1889,6 +1654,7 @@ fn verify_and_clean_bad_runtime_dlls(log: Log) -> usize {
     let mut checked = 0usize;
     let mut cleaned = 0usize;
 
+    let backup_dir = temp_dir().join("bad-dll-backup");
     for (dir, expected_machine, label) in targets {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -1903,6 +1669,17 @@ fn verify_and_clean_bad_runtime_dlls(log: Log) -> usize {
                 continue;
             }
             checked += 1;
+            let move_to_backup = |src: &Path| -> bool {
+                let sub = if expected_machine == 0x8664 { "System32" } else { "SysWOW64" };
+                let dst_dir = backup_dir.join(sub);
+                let _ = std::fs::create_dir_all(&dst_dir);
+                let dst = dst_dir.join(src.file_name().unwrap_or_default());
+                if std::fs::copy(src, &dst).is_ok() {
+                    std::fs::remove_file(src).is_ok()
+                } else {
+                    false
+                }
+            };
             match read_pe_machine(&p) {
                 Ok(m) if m == expected_machine => {}
                 Ok(m) => {
@@ -1915,17 +1692,17 @@ fn verify_and_clean_bad_runtime_dlls(log: Log) -> usize {
                         "  ⚠ 发现位数错位 DLL（应为{label}，实际为{actual}）：{}",
                         p.display()
                     ));
-                    if std::fs::remove_file(&p).is_ok() {
+                    if move_to_backup(&p) {
                         cleaned += 1;
-                        log(format!("    已移除错位文件，准备重装修复：{}", p.display()));
+                        log(format!("    已备份至 {} 并准备重装修复", backup_dir.display()));
                     }
                 }
                 Err("unreadable") => {}
                 Err(reason) => {
                     log(format!("  ⚠ 发现损坏 DLL（{reason}）：{}", p.display()));
-                    if std::fs::remove_file(&p).is_ok() {
+                    if move_to_backup(&p) {
                         cleaned += 1;
-                        log(format!("    已移除损坏文件，准备重装修复：{}", p.display()));
+                        log(format!("    已备份至 {} 并准备重装修复", backup_dir.display()));
                     }
                 }
             }
@@ -2306,7 +2083,11 @@ pub fn launch_transparent_taskbar(log: Log) -> String {
     }
     let dir = transparent_taskbar_dir();
     let exe = dir.join("TransparentTaskbar.exe");
-    if !exe.exists() {
+    let tag_file = dir.join("TransparentTaskbar.ver");
+    let cur_tag = format!("{}-{}", payload::TRANSPARENT_TASKBAR.len(), env!("CARGO_PKG_VERSION"));
+    let need_extract = !exe.exists()
+        || std::fs::read_to_string(&tag_file).map(|s| s.trim() != cur_tag).unwrap_or(true);
+    if need_extract {
         let Ok(raw) = zstd::bulk::decompress(payload::TRANSPARENT_TASKBAR, 64_000_000) else {
             let msg = "✘ 解压内置 TransparentTaskbar.exe 失败";
             log(msg.into());
@@ -2317,6 +2098,7 @@ pub fn launch_transparent_taskbar(log: Log) -> String {
             log(msg.clone());
             return msg;
         }
+        let _ = std::fs::write(&tag_file, cur_tag);
     }
     match Command::new(&exe).current_dir(&dir).spawn() {
         Ok(_) => {
@@ -2360,7 +2142,11 @@ pub fn launch_ddu(log: Log) -> String {
     let dir = Path::new(&base).join("rust-optimizer").join("ddu");
     let _ = std::fs::create_dir_all(&dir);
     let exe = dir.join("DDU v18.1.6.4.exe");
-    if !exe.exists() {
+    let tag_file = dir.join("DDU.ver");
+    let cur_tag = format!("{}-{}", payload::DDU_EXE.len(), env!("CARGO_PKG_VERSION"));
+    let need_extract = !exe.exists()
+        || std::fs::read_to_string(&tag_file).map(|s| s.trim() != cur_tag).unwrap_or(true);
+    if need_extract {
         let Ok(raw) = zstd::bulk::decompress(payload::DDU_EXE, 128_000_000) else {
             let msg = "✘ 解压内置 DDU 失败";
             log(msg.into());
@@ -2371,6 +2157,7 @@ pub fn launch_ddu(log: Log) -> String {
             log(msg.clone());
             return msg;
         }
+        let _ = std::fs::write(&tag_file, cur_tag);
     }
     match Command::new(&exe).current_dir(&dir).spawn() {
         Ok(_) => {
@@ -2476,7 +2263,7 @@ Restart-Service -Name 'NVDisplay.ContainerLocalSystem' -Force -ErrorAction Silen
     }
 
     // 4. 兜底：拉起微软商店对应页面
-    let _ = ps("Start-Process 'ms-windows-store://pdp/?ProductId=9NF8H0H7WMLT'");
+    crate::tasks::open_url("ms-windows-store://pdp/?ProductId=9NF8H0H7WMLT");
     let msg = "▲ 静默安装未完成，已为你打开微软商店 NVIDIA Control Panel 页面，请手动点击获取";
     log(msg.into());
     msg.into()
@@ -2492,8 +2279,23 @@ fn find_hibit_exe() -> Option<PathBuf> {
     ];
     for b in b'D'..=b'Z' {
         cands.push(PathBuf::from(format!("{}:\\HiBit Uninstaller\\HiBitUninstaller.exe", b as char)));
+        cands.push(PathBuf::from(format!("{}:\\Program Files\\HiBit Uninstaller\\HiBitUninstaller.exe", b as char)));
+        cands.push(PathBuf::from(format!("{}:\\Program Files (x86)\\HiBit Uninstaller\\HiBitUninstaller.exe", b as char)));
     }
-    cands.into_iter().find(|p| p.exists())
+    if let Some(p) = cands.into_iter().find(|p| p.exists()) {
+        return Some(p);
+    }
+    let (_, loc) = ps(
+        r#"$k = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*HiBit Uninstaller*' -and $_.InstallLocation } | Select-Object -First 1; if ($k) { Write-Output $k.InstallLocation }"#,
+    );
+    let trimmed = loc.trim();
+    if !trimmed.is_empty() {
+        let p = Path::new(trimmed).join("HiBitUninstaller.exe");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 pub fn launch_hibit_uninstaller(log: Log) -> String {

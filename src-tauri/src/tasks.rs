@@ -1,6 +1,6 @@
-//! The 13 optimization steps, implemented exactly per SPEC.md.
-//! Most steps shell out to PowerShell / built-in Windows tools and report
-//! their real output to the log; nothing pretends to succeed on failure.
+//! The 21 optimization steps.
+//! Most steps use native Win32/registry APIs or shell out to built-in Windows
+//! tools and report their real output to the log; nothing pretends to succeed on failure.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -57,6 +57,26 @@ fn reg_set_sz(root: HKEY, subkey: &str, name: &str, val: &str) -> bool {
 
 fn reg_set_binary(root: HKEY, subkey: &str, name: &str, bytes: &[u8]) -> bool {
     reg_set_bytes(root, subkey, name, REG_BINARY, bytes)
+}
+
+fn reg_key_exists(root: HKEY, subkey: &str) -> bool {
+    let subkey_w = to_wide(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        windows::Win32::System::Registry::RegOpenKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if res.is_ok() {
+        unsafe { let _ = RegCloseKey(hkey); }
+        true
+    } else {
+        false
+    }
 }
 
 fn reg_has_value(root: HKEY, subkey: &str, name: &str) -> bool {
@@ -157,6 +177,15 @@ pub mod payload {
 pub type Log<'a> = &'a dyn Fn(String);
 
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub(crate) fn open_url(url: &str) {
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("cmd.exe")
+        .args(["/c", "start", "", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .spawn();
+}
 
 pub(crate) fn run_capture(program: &str, args: &[&str]) -> (bool, String) {
     use std::os::windows::process::CommandExt;
@@ -600,21 +629,32 @@ fn is_valid_pe_installer(path: &Path) -> bool {
 }
 
 fn is_vc_present(sysroot: &str, name: &str, dll: &str, x64: bool) -> bool {
-    let dir = if x64 { "System32" } else { "SysWOW64" };
-    let dll_path = Path::new(sysroot).join(dir).join(dll);
+    let dir = Path::new(sysroot).join(if x64 { "System32" } else { "SysWOW64" });
+    let dll_ok = if name.contains("2015-2022") {
+        let base_ok = dir.join(dll).exists() && dir.join("msvcp140.dll").exists();
+        if x64 {
+            base_ok && dir.join("vcruntime140_1.dll").exists()
+        } else {
+            base_ok
+        }
+    } else {
+        dir.join(dll).exists()
+    };
     let winsxs_present = if name.contains("2005") || name.contains("2008") {
         let needle = if name.contains("2005") { "vc80" } else { "vc90" };
+        let arch_prefix = if x64 { "amd64_" } else { "x86_" };
         std::fs::read_dir(Path::new(sysroot).join("WinSxS"))
             .map(|entries| {
                 entries.flatten().any(|e| {
-                    e.file_name().to_string_lossy().to_ascii_lowercase().contains(needle)
+                    let fn_l = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    fn_l.starts_with(arch_prefix) && fn_l.contains(needle)
                 })
             })
             .unwrap_or(false)
     } else {
         false
     };
-    dll_path.exists() || winsxs_present
+    dll_ok || winsxs_present
 }
 
 pub fn repair_vc_runtimes_offline(log: Log) {
@@ -752,12 +792,29 @@ pub fn step9_runtimes(log: Log) {
     }
 }
 
+fn find_winrar_exe() -> Option<PathBuf> {
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+    let mut cands = vec![
+        PathBuf::from(&pf).join(r"WinRAR\WinRAR.exe"),
+        PathBuf::from(&pf86).join(r"WinRAR\WinRAR.exe"),
+    ];
+    for b in b'D'..=b'Z' {
+        cands.push(PathBuf::from(format!("{}:\\Program Files\\WinRAR\\WinRAR.exe", b as char)));
+        cands.push(PathBuf::from(format!("{}:\\WinRAR\\WinRAR.exe", b as char)));
+    }
+    if let Some(p) = cands.into_iter().find(|p| p.exists()) {
+        return Some(p);
+    }
+    reg_get_sz(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe", "")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+}
+
 // ---------------------------------------------------------------- step 10 (WinRAR)
 pub fn step11_winrar(log: Log) {
-    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-    let installed = Path::new(&pf).join(r"WinRAR\WinRAR.exe");
-    if installed.exists() {
-        log("  WinRAR 已安装，跳过".into());
+    if let Some(p) = find_winrar_exe() {
+        log(format!("  WinRAR 已安装 ({})，跳过", p.display()));
         return;
     }
     match write_payload("WinRAR_v7.30_x64_SC.exe", payload::WINRAR_X64) {
@@ -853,28 +910,116 @@ pub fn step12_gpu_driver(log: Log, nvidia_app: bool) {
             }
             return;
         }
-        // -s 静默, -clean 全新安装, -noreboot 不重启
+        if nvidia_app {
+            // -s 静默, -clean 全新安装, -noreboot 不重启（整包默认含 NVIDIA App）
+            let _ = run_installer(log, &dest, &["-s", "-clean", "-noreboot"], "NVIDIA 驱动（含 NVIDIA App）");
+            return;
+        }
+
+        // 取消勾选 NVIDIA App：优先解压后排除 NvApp 组件，从源头不安装 NVIDIA App
+        log("  NVIDIA App 已取消勾选：正在解压驱动包以跳过安装 NVIDIA App...".into());
+        let extract_dir = temp_dir().join("nvidia-driver-extracted");
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        let _ = std::fs::create_dir_all(&extract_dir);
+
+        let extracted_ok = (|| -> bool {
+            use std::os::windows::process::CommandExt;
+            let dest_s = dest.to_string_lossy().into_owned();
+            let out_s = extract_dir.to_string_lossy().into_owned();
+
+            // 1) 优先 7-Zip
+            let mut sevenz_cands = vec![PathBuf::from(r"C:\Program Files\7-Zip\7z.exe")];
+            if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+                sevenz_cands.push(Path::new(&pf86).join(r"7-Zip\7z.exe"));
+            }
+            if let Some(sz) = sevenz_cands.into_iter().find(|p| p.exists()) {
+                let o_arg = format!("-o{out_s}");
+                let ok = Command::new(sz)
+                    .args(["x", &dest_s, &o_arg, "-y"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok && extract_dir.join("setup.exe").exists() {
+                    return true;
+                }
+            }
+
+            // 2) 其次 WinRAR（本项目第 10 项也会安装 WinRAR）
+            if let Some(wrar) = find_winrar_exe() {
+                let out_slash = format!("{}\\", out_s.trim_end_matches('\\'));
+                let ok = Command::new(wrar)
+                    .args(["x", "-ibck", "-y", &dest_s, &out_slash])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok && extract_dir.join("setup.exe").exists() {
+                    return true;
+                }
+            }
+
+            // 3) 兜底尝试系统自带 tar.exe (libarchive)
+            let ok = Command::new("tar.exe")
+                .args(["-xf", &dest_s, "-C", &out_s])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            ok && extract_dir.join("setup.exe").exists()
+        })();
+
+        if extracted_ok {
+            for skip_dir in ["NvApp", "GFExperience", "NvBackend", "FrameViewSdk"] {
+                let p = extract_dir.join(skip_dir);
+                if p.exists() {
+                    let _ = std::fs::remove_dir_all(&p);
+                }
+            }
+            let setup_exe = extract_dir.join("setup.exe");
+            let mut args = vec!["-s", "-clean", "-noreboot", "-noeula", "Display.Driver"];
+            if extract_dir.join("HDAudio").exists() {
+                args.push("HDAudio.Driver");
+            }
+            if extract_dir.join("PhysX").exists() {
+                args.push("PhysX");
+            }
+            log(format!("  已排除 NVIDIA App，仅静默安装核心组件: {}", args[4..].join(" ")));
+            let _ = run_installer(log, &setup_exe, &args, "NVIDIA 驱动（不含 NVIDIA App）");
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            return;
+        }
+
+        // 若本机未找到任何可解压 7z SFX 的工具，回退为整包安装 + 使用正确的 UninstallString 静默卸载
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        log("  ▲ 未检测到可用解压工具（7-Zip / WinRAR / tar）来拆包，回退为安装后静默卸载 NVIDIA App...".into());
         let ok = run_installer(log, &dest, &["-s", "-clean", "-noreboot"], "NVIDIA 驱动");
         if ok {
-            if nvidia_app {
-                log("  NVIDIA App: 驱动包默认包含, 已保留".into());
-            } else {
-                log("  NVIDIA App 已取消勾选，尝试卸载驱动包带入的 NVIDIA App...".into());
-                log_ps(
-                    log,
-                    r#"
+            log_ps(
+                log,
+                r#"
 $app = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-  Where-Object { $_.DisplayName -eq 'NVIDIA App' } | Select-Object -First 1
-if ($app -and $app.UninstallString) {
-  $cmd = $app.UninstallString -replace '"',''
-  Start-Process $cmd -ArgumentList '-s' -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
-  Write-Output "已尝试静默卸载 NVIDIA App"
+  Where-Object { $_.DisplayName -like 'NVIDIA App*' -and $_.DisplayName -notlike '*driver settings*' -and $_.UninstallString } |
+  Select-Object -First 1
+if ($app) {
+  $raw = [string]$app.UninstallString
+  if ($raw -match '^"([^"]+)"\s*(.*)$') {
+    $exe = $Matches[1]
+    $rest = ($Matches[2] + ' -silent').Trim()
+    Start-Process -FilePath $exe -ArgumentList $rest -Wait -WindowStyle Hidden -ErrorAction Stop
+    Write-Output "已静默卸载 $($app.DisplayName)"
+  } else {
+    Start-Process -FilePath 'cmd.exe' -ArgumentList "/d /c $raw -silent" -Wait -WindowStyle Hidden -ErrorAction Stop
+    Write-Output "已尝试静默卸载 $($app.DisplayName)"
+  }
 } else {
-  Write-Output "没找到独立的 NVIDIA App 卸载项 (可能未安装或与驱动一体)"
+  Write-Output "没找到独立的 NVIDIA App 卸载项"
 }
 "#,
-                );
-            }
+            );
         }
         return;
     }
@@ -1068,11 +1213,11 @@ foreach ($it in $items) {{
 
   $copyOk = $true
   if ((Test-Path $cur) -and ($cur.TrimEnd('\') -ine $dest.TrimEnd('\'))) {{
-    # /XJ 跳过 Documents 下遗留的 My Music/My Pictures/My Videos NTFS 联接防止死循环
-    & robocopy.exe $cur $dest /E /MOV /COPY:DAT /XJ /R:2 /W:1 /NP /NDL | Out-Null
+    # /XJ 跳过 Documents 下遗留的 My Music/My Pictures/My Videos NTFS 联接防止死循环，/XF desktop.ini 保留系统文件夹图标
+    & robocopy.exe $cur $dest /E /MOV /COPY:DAT /XJ /XF desktop.ini /R:2 /W:1 /NP /NDL | Out-Null
     $rc = $LASTEXITCODE
     if ($rc -ge 8) {{
-      Write-Output "迁移 $label 文件失败 (robocopy 退出码 $rc)，未修改注册表：$cur -> $dest"
+      Write-Output "▲ 迁移 $label 部分文件失败 (robocopy 退出码 $rc)，未修改注册表；请关闭占用程序后重试：$cur -> $dest"
       $copyOk = $false
     }} elseif ($rc -gt 0) {{
       Write-Output "已迁移 $label 文件: $cur -> $dest"
@@ -1254,16 +1399,145 @@ pub fn step15_remove_icon_overlays(log: Log) {
 
 // ---------------------------------------------------------------- step 16: 资源管理器与任务栏优化
 pub fn step16_explorer_and_search(log: Log) {
-    reg_set_dword(
+    let mut ok = 0usize;
+    let mut fail = 0usize;
+    let mut track = |res: bool| {
+        if res {
+            ok += 1;
+        } else {
+            fail += 1;
+        }
+    };
+
+    track(reg_set_dword(
         HKEY_CURRENT_USER,
         r"Software\Microsoft\Windows\CurrentVersion\Search",
         "SearchboxTaskbarMode",
         0,
-    );
+    ));
     let adv_key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
-    reg_set_dword(HKEY_CURRENT_USER, adv_key, "LaunchTo", 1);
-    reg_set_dword(HKEY_CURRENT_USER, adv_key, "HideFileExt", 0);
-    log("  已隐藏任务栏搜索栏、资源管理器默认打开「此电脑」、显示所有文件扩展名".into());
+    track(reg_set_dword(HKEY_CURRENT_USER, adv_key, "LaunchTo", 1));
+    track(reg_set_dword(HKEY_CURRENT_USER, adv_key, "HideFileExt", 0));
+    // 任务栏：隐藏任务视图按钮、时钟精确到秒、锁定任务栏、始终合并任务栏按钮
+    track(reg_set_dword(HKEY_CURRENT_USER, adv_key, "ShowTaskViewButton", 0));
+    track(reg_set_dword(HKEY_CURRENT_USER, adv_key, "ShowSecondsInSystemClock", 1));
+    track(reg_set_dword(HKEY_CURRENT_USER, adv_key, "TaskbarSizeMove", 0));
+    track(reg_set_dword(HKEY_CURRENT_USER, adv_key, "TaskbarGlomLevel", 0));
+
+    // 使开始菜单、任务栏、操作中心透明
+    track(reg_set_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "EnableTransparency",
+        1,
+    ));
+
+    // 创建快捷方式时不添加“- 快捷方式”文字
+    track(reg_set_binary(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer",
+        "link",
+        &[0, 0, 0, 0],
+    ));
+
+    // 收起资源管理器功能区
+    track(reg_set_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Ribbon",
+        "MinimizedStateTabletModeOff",
+        1,
+    ));
+
+    // 导航窗口隐藏：OneDrive / 网络 / 收藏夹统一使用 HKCU System.IsPinnedToNameSpaceTree = 0
+    // （Win10/11 通用，无 TrustedInstaller 权限限制，也不会破坏原有 ShellFolder\Attributes 位标志）
+    for clsid in [
+        "{018D5C66-4533-4307-9B53-224DE2ED1FE6}", // OneDrive
+        "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", // 网络
+        "{323CA680-C24D-4099-B94D-446DD2D7249E}", // 收藏夹
+    ] {
+        track(reg_set_dword(
+            HKEY_CURRENT_USER,
+            &format!(r"Software\Classes\CLSID\{clsid}"),
+            "System.IsPinnedToNameSpaceTree",
+            0,
+        ));
+    }
+    track(reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer",
+        "HubMode",
+        1,
+    ));
+
+    // 右键菜单精简（经本机 DLL 核实的 CLSID）
+    let blocked = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
+    for (guid, _desc) in [
+        ("{1d27f844-3a1f-4410-85ac-14651078412d}", "兼容性疑难解答 (CompatContextMenu)"),
+        ("{09A47860-11B0-4DA5-AFA5-26D86198A780}", "使用 Windows Defender 扫描 (shellext.dll)"),
+        ("{2854F705-3548-414C-A113-93E27C808C85}", "增强存储 / BitLocker 菜单"),
+        ("{D6791A63-E7E2-4fee-BF52-5DED8E86E9B8}", "以便携式方式打开 (wpdshext.dll)"),
+        ("{fbeb8a05-beee-4442-804e-409d6c4515e9}", "刻录到光盘"),
+        ("{474C98EE-CF3D-41f5-80E3-4AAB0AB04301}", "始终脱机可用 (cscui.dll)"),
+    ] {
+        track(reg_set_sz(HKEY_LOCAL_MACHINE, blocked, guid, ""));
+    }
+    // 同步通过策略禁用光盘刻录
+    track(reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "NoCDBurning",
+        1,
+    ));
+    // 禁用新建“联系人”右键菜单（先检查存在性，避免无谓 WARN 日志噪音）
+    if reg_key_exists(HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\.contact\ShellNew") {
+        let _ = run_capture(
+            "reg.exe",
+            &["delete", r"HKLM\SOFTWARE\Classes\.contact\ShellNew", "/f"],
+        );
+    }
+
+    // 关闭 SmartScreen 应用筛选器（HKLM Explorer + 策略双写）
+    track(reg_set_sz(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer",
+        "SmartScreenEnabled",
+        "off",
+    ));
+    track(reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\Windows\System",
+        "EnableSmartScreen",
+        0,
+    ));
+    // 关闭打开程序的“安全警告”：LowRiskFileTypes（REG_SZ）才是免警告低风险白名单，搭配 SaveZoneInformation=1
+    track(reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Policies\Associations",
+        "LowRiskFileTypes",
+        ".exe;.bat;.cmd;.msi;.reg;.vbs;.js;.chm;.ps1;",
+    ));
+    track(reg_set_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Policies\Attachments",
+        "SaveZoneInformation",
+        1,
+    ));
+    track(reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Attachments",
+        "SaveZoneInformation",
+        1,
+    ));
+
+    if fail == 0 {
+        log(format!(
+            "  已应用任务栏、透明效果、资源管理器导航与右键精简、SmartScreen/安全警告优化（{ok} 项写入成功）"
+        ));
+    } else {
+        log(format!(
+            "  ▲ 注意: 资源管理器/安全警告优化已写入 {ok} 项，{fail} 项写入失败（可能受系统权限保护）"
+        ));
+    }
 }
 
 // ---------------------------------------------------------------- step 17: 开始菜单与 Windows 体验优化
@@ -1594,103 +1868,6 @@ try {
 
 // ---------------------------------------------------------------- step 21: NVIDIA 控制面板优化
 pub fn step21_nvidia_control_panel(log: Log) {
-    use std::ffi::c_void;
-    use std::mem::{size_of, transmute, zeroed};
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::FreeLibrary;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-    // 1. 先检查 nvapi64.dll 是否存在（非 N 卡环境直接跳过）
-    let dll_w: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
-    let hmod = unsafe { LoadLibraryW(PCWSTR(dll_w.as_ptr())) };
-    let Ok(hmod) = hmod else {
-        log("  未检测到 NVIDIA 显卡驱动 (nvapi64.dll)，跳过".into());
-        return;
-    };
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct NvSettingValue {
-        u32_val: u32,
-        _pad: [u8; 4096],
-    }
-
-    #[repr(C)]
-    struct NvDrsSettingV1 {
-        version: u32,
-        setting_name: [u16; 2048],
-        setting_id: u32,
-        setting_type: u32,
-        setting_location: u32,
-        is_current_predefined: u32,
-        is_predefined_valid: u32,
-        predefined_value: NvSettingValue,
-        current_value: NvSettingValue,
-    }
-
-    let apply_drs = |settings: &[(&str, u32, u32)]| -> Result<(usize, Vec<String>), i32> {
-        unsafe {
-            let qi_addr = GetProcAddress(hmod, windows::core::s!("nvapi_QueryInterface")).ok_or(-1)?;
-            let qi: extern "C" fn(u32) -> *const c_void = transmute(qi_addr);
-            macro_rules! nv_fn {
-                ($id:expr, $ty:ty) => {{
-                    let p = qi($id);
-                    if p.is_null() {
-                        return Err(-2);
-                    }
-                    transmute::<*const c_void, $ty>(p)
-                }};
-            }
-            let init = nv_fn!(0x0150_E828, extern "C" fn() -> i32);
-            let create_sess = nv_fn!(0x0694_D52E, extern "C" fn(*mut *mut c_void) -> i32);
-            let dest_sess = nv_fn!(0xDAD9_CFF8, extern "C" fn(*mut c_void) -> i32);
-            let load_set = nv_fn!(0x375D_BD6B, extern "C" fn(*mut c_void) -> i32);
-            let save_set = nv_fn!(0xFCBC_7E14, extern "C" fn(*mut c_void) -> i32);
-            let get_base = nv_fn!(0xDA84_66A0, extern "C" fn(*mut c_void, *mut *mut c_void) -> i32);
-            let set_setting = nv_fn!(0x577D_D202, extern "C" fn(*mut c_void, *mut c_void, *const NvDrsSettingV1) -> i32);
-
-            let _ = init();
-            let mut sess: *mut c_void = std::ptr::null_mut();
-            let rc = create_sess(&mut sess);
-            if rc != 0 || sess.is_null() {
-                return Err(rc);
-            }
-            let res = (|| -> Result<(usize, Vec<String>), i32> {
-                let rc = load_set(sess);
-                if rc != 0 {
-                    return Err(rc);
-                }
-                let mut base_prof: *mut c_void = std::ptr::null_mut();
-                let rc = get_base(sess, &mut base_prof);
-                if rc != 0 || base_prof.is_null() {
-                    return Err(rc);
-                }
-                let mut applied = 0usize;
-                let mut skipped = Vec::new();
-                for &(label, id, val) in settings {
-                    let mut st: NvDrsSettingV1 = zeroed();
-                    st.version = (1 << 16) | (size_of::<NvDrsSettingV1>() as u32);
-                    st.setting_id = id;
-                    st.setting_type = 0; // NVDRS_DWORD_TYPE
-                    st.current_value.u32_val = val;
-                    let rc = set_setting(sess, base_prof, &st);
-                    if rc == 0 {
-                        applied += 1;
-                    } else {
-                        skipped.push(format!("{label}(0x{id:08X}={rc})"));
-                    }
-                }
-                let rc = save_set(sess);
-                if rc != 0 {
-                    return Err(rc);
-                }
-                Ok((applied, skipped))
-            })();
-            let _ = dest_sess(sess);
-            res
-        }
-    };
-
     // 第一步：严格按截图配置「管理 3D 设置 -> 全局设置」（全部经官方 NvApiDriverSettings.h / Reference.xml 核实）
     let global_3d: &[(&str, u32, u32)] = &[
         ("OpenGL GDI 兼容性=自动", 0x2072_C5A3, 0x0000_0002),
@@ -1721,7 +1898,7 @@ pub fn step21_nvidia_control_panel(log: Log) {
         ("首选刷新率=应用程序控制", 0x0064_B541, 0x0000_0000),
     ];
 
-    match apply_drs(global_3d) {
+    match crate::nv_drs::apply_base_dword_settings(global_3d) {
         Ok((applied, skipped)) => {
             log(format!(
                 "  1) 已应用「管理 3D 设置（全局）」并保存：{applied}/{} 项成功",
@@ -1731,26 +1908,18 @@ pub fn step21_nvidia_control_panel(log: Log) {
                 log(format!("  ▲ 以下条目被当前驱动跳过：{}", skipped.join("，")));
             }
         }
+        Err(-100) => {
+            log("  未检测到 NVIDIA 显卡驱动 (nvapi64.dll)，跳过".into());
+            return;
+        }
         Err(e) => log(format!("  ▲ 应用「管理 3D 设置」失败 (NVAPI={e})")),
     }
 
-    unsafe {
-        let _ = FreeLibrary(hmod);
-    }
-
-    // 第三步 & 第四步：配置 PhysX 处理器优先使用显卡 + 桌面尺寸和位置设为全屏缩放
+    // 第三步 & 第四步：提示 PhysX 处理器需在控制面板确认 + 桌面尺寸和位置设为全屏缩放
+    log("  ▲ 注意: 现代 NVIDIA 驱动不再通过公开注册表切换 PhysX 处理器，如需固定独显请在 NVIDIA 控制面板中手动选择".into());
     log_ps(
         log,
         r#"
-# 3. PhysX 处理器选择显卡
-foreach ($p in 'HKLM:\SOFTWARE\NVIDIA Corporation\Global\PhysX','HKLM:\SOFTWARE\WOW6432Node\NVIDIA Corporation\Global\PhysX') {
-  New-Item -Path $p -Force | Out-Null
-  Set-ItemProperty -Path $p -Name 'PhysXHardware' -Type DWord -Value 1
-  Set-ItemProperty -Path $p -Name 'PhysxGpu' -Type DWord -Value 1
-  Set-ItemProperty -Path $p -Name 'SelectedDevice' -Type DWord -Value 1
-}
-Write-Output "3) 已设置 PhysX 处理器优先使用 NVIDIA 显卡"
-
 # 4. 调整桌面尺寸和位置 -> 缩放选择全屏 (Scaling=3 + DMDFO_STRETCH=1)
 $cfgRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration'
 if (Test-Path $cfgRoot) {

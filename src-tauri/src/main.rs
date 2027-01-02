@@ -3,6 +3,7 @@
 mod apps;
 mod commands;
 mod logger;
+mod nv_drs;
 mod tasks;
 mod tools;
 
@@ -27,9 +28,19 @@ fn main() {
                     logger::write_trace(logger::Level::Info, &line);
                 }
                 let rec = tools::get_nvidia_recording_path();
+                if let Ok(mut c) = commands::init_probe_cache().lock() {
+                    c.rec_path = Some(rec.clone());
+                }
                 let _ = handle.emit("rec-path", rec);
-                let _ = handle.emit("migrate-dest", tools::default_migrate_root());
+                let mig = tools::default_migrate_root();
+                if let Ok(mut c) = commands::init_probe_cache().lock() {
+                    c.migrate_dest = Some(mig.clone());
+                }
+                let _ = handle.emit("migrate-dest", mig);
                 let installed: Vec<bool> = (0..apps::APP_COUNT).map(apps::is_app_installed).collect();
+                if let Ok(mut c) = commands::init_probe_cache().lock() {
+                    c.apps_installed = Some(installed.clone());
+                }
                 let _ = handle.emit("apps-installed", installed);
             });
 

@@ -1,10 +1,10 @@
-//! Official software download & install catalog (14 popular Windows apps).
+//! Official software download & install catalog (22 popular Windows apps).
 //! Every URL points directly to the vendor's official CDN or official page.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use crate::tasks::{download_url, ps, run_capture, temp_dir, Log};
+use crate::tasks::{download_url, open_url, ps, run_capture, temp_dir, Log, CREATE_NO_WINDOW};
 
 pub const APP_COUNT: usize = 22;
 
@@ -369,9 +369,9 @@ foreach ($p in 'HKCU:\Software\Tencent\WeChat','HKCU:\Software\Tencent\Weixin') 
 }}
 $docs = [Environment]::GetFolderPath('MyDocuments')
 $d1 = Join-Path $docs 'WeChat Files'
-if (-not (Test-Path $d1)) {{ cmd /c mklink /J "`"$d1`"" "`"{wx1_esc}`"" | Out-Null }}
+if (-not (Test-Path $d1)) {{ New-Item -ItemType Junction -Path $d1 -Target '{wx1_esc}' -ErrorAction SilentlyContinue | Out-Null }}
 $d2 = Join-Path $docs 'xwechat_files'
-if (-not (Test-Path $d2)) {{ cmd /c mklink /J "`"$d2`"" "`"{wx2_esc}`"" | Out-Null }}
+if (-not (Test-Path $d2)) {{ New-Item -ItemType Junction -Path $d2 -Target '{wx2_esc}' -ErrorAction SilentlyContinue | Out-Null }}
 "#
             ));
         }
@@ -394,7 +394,7 @@ $iniPath = Join-Path $pubIniDir 'UserDataInfo.ini'
 
 $docTf = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Tencent Files'
 if (-not (Test-Path $docTf)) {{
-  cmd /c mklink /J "`"$docTf`"" "`"{qq_cache_esc}`"" | Out-Null
+  New-Item -ItemType Junction -Path $docTf -Target '{qq_cache_esc}' -ErrorAction SilentlyContinue | Out-Null
 }}
 "#
             ));
@@ -405,7 +405,7 @@ if (-not (Test-Path $docTf)) {{
                 r#"
 $dst = Join-Path $env:LOCALAPPDATA 'Discord'
 if (-not (Test-Path $dst)) {{
-  cmd /c mklink /J "`"$dst`"" "`"{install_esc}`"" | Out-Null
+  New-Item -ItemType Junction -Path $dst -Target '{install_esc}' -ErrorAction SilentlyContinue | Out-Null
 }}
 "#
             ));
@@ -505,11 +505,16 @@ fn looks_like_exe(path: &Path) -> bool {
 }
 
 fn scrape_exe_url(log: Log, page: &str, needle: &str) -> Option<String> {
-    let tmp = temp_dir().join("app-scrape.tmp");
+    let safe_tag: String = needle
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let tmp = temp_dir().join(format!("app-scrape-{safe_tag}.tmp"));
     if !download_url(log, page, &tmp, None) {
         return None;
     }
     let text = std::fs::read_to_string(&tmp).unwrap_or_default();
+    let _ = std::fs::remove_file(&tmp);
     let lower_needle = needle.to_ascii_lowercase();
     let mut pos = 0usize;
     while let Some(rel) = text[pos..].find("https://") {
@@ -520,7 +525,8 @@ fn scrape_exe_url(log: Log, page: &str, needle: &str) -> Option<String> {
             .unwrap_or(rest.len());
         let candidate = &rest[..end];
         let lc = candidate.to_ascii_lowercase();
-        if lc.ends_with(".exe") && lc.contains(&lower_needle) {
+        let path_part = lc.split(['?', '#']).next().unwrap_or(&lc);
+        if path_part.ends_with(".exe") && lc.contains(&lower_needle) {
             return Some(candidate.to_string());
         }
         pos = start + 8;
@@ -533,7 +539,7 @@ pub fn open_official_page(idx: usize, log: Log) {
         return;
     };
     let url = app.official_page;
-    let _ = ps(&format!("Start-Process '{url}'"));
+    open_url(url);
     log(format!("已打开 {} 官网: {url}", app.name));
 }
 
@@ -670,9 +676,16 @@ pub fn download_and_install(idx: usize, silent_when_supported: bool, log: Log) -
     let use_silent = silent_when_supported && !app.silent_args.is_empty();
     let mut cmd = Command::new(&dest);
     if use_silent {
-        cmd.args(app.silent_args);
-        // NSIS 安装包支持 /D=安装路径（需作为最后一个参数且不加引号）
-        if app.silent_args.contains(&"/S") {
+        use std::os::windows::process::CommandExt;
+        cmd.args(app.silent_args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null());
+        // 仅对支持 /D= 的标准 NSIS 安装包追加自定义路径（微信/QQ/YY/ToDesk/向日葵等定制安装包不保证支持）
+        let supports_nsis_d = matches!(
+            app.name,
+            "Steam" | "TeamSpeak" | "雷神加速器" | "奇游加速器" | "斗鱼直播" | "虎牙直播"
+        );
+        if supports_nsis_d && app.silent_args.contains(&"/S") {
             cmd.arg(format!("/D={target_install_dir}"));
         }
         log(format!("  正在静默安装 {} ...", app.name));

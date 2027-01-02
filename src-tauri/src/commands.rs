@@ -26,6 +26,13 @@ use crate::tools::{self, OverlayMode};
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+struct RunningGuard;
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Serialize)]
@@ -56,6 +63,24 @@ pub struct NpiRuleInfo {
     pub mode: &'static str,
 }
 
+pub struct InitProbeCache {
+    pub rec_path: Option<String>,
+    pub migrate_dest: Option<String>,
+    pub apps_installed: Option<Vec<bool>>,
+}
+
+static INIT_PROBE: std::sync::OnceLock<std::sync::Mutex<InitProbeCache>> = std::sync::OnceLock::new();
+
+pub fn init_probe_cache() -> &'static std::sync::Mutex<InitProbeCache> {
+    INIT_PROBE.get_or_init(|| {
+        std::sync::Mutex::new(InitProbeCache {
+            rec_path: None,
+            migrate_dest: None,
+            apps_installed: None,
+        })
+    })
+}
+
 #[derive(Clone, Serialize)]
 pub struct InitState {
     pub version: &'static str,
@@ -63,6 +88,7 @@ pub struct InitState {
     pub apps: Vec<AppInfo>,
     pub bsod_status: String,
     pub rec_current_path: String,
+    pub migrate_dest: String,
     pub has_embedded_npi: bool,
     pub npi_rules: Vec<NpiRuleInfo>,
     pub log_path: String,
@@ -123,10 +149,10 @@ fn current_rules() -> Vec<NpiRuleInfo> {
         .collect()
 }
 
-fn try_begin_job(app: &AppHandle, label: &str, total: usize) -> bool {
+fn try_begin_job(app: &AppHandle, label: &str, total: usize) -> Option<RunningGuard> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         emit_log(app, "已有任务正在运行，请等待完成后再操作。");
-        return false;
+        return None;
     }
     let _ = app.emit(
         "job-progress",
@@ -136,7 +162,7 @@ fn try_begin_job(app: &AppHandle, label: &str, total: usize) -> bool {
             label: label.to_string(),
         },
     );
-    true
+    Some(RunningGuard)
 }
 
 #[tauri::command]
@@ -148,20 +174,26 @@ pub fn get_init_state() -> InitState {
             label: STEP_META[i].label,
         })
         .collect();
+    let probe = init_probe_cache().lock().ok();
+    let cached_installed = probe.as_ref().and_then(|p| p.apps_installed.as_ref());
+    let cached_rec = probe.as_ref().and_then(|p| p.rec_path.clone());
+    let cached_mig = probe.as_ref().and_then(|p| p.migrate_dest.clone());
     let apps = (0..APP_COUNT)
         .map(|i| AppInfo {
             index: i,
             name: APPS[i].name,
-            installed: false,
+            installed: cached_installed.and_then(|v| v.get(i).copied()).unwrap_or(false),
             icon: format!("icons/app-{i}.png"),
         })
         .collect();
+    drop(probe);
     InitState {
         version: APP_VERSION,
         steps,
         apps,
         bsod_status: tools::bsod_quick_status(),
-        rec_current_path: "检测中…".into(),
+        rec_current_path: cached_rec.unwrap_or_else(|| "检测中…".into()),
+        migrate_dest: cached_mig.unwrap_or_default(),
         has_embedded_npi: tools::has_embedded_npi(),
         npi_rules: current_rules(),
         log_path: logger::current_log_path().display().to_string(),
@@ -170,12 +202,11 @@ pub fn get_init_state() -> InitState {
     }
 }
 
-fn is_parallel_safe_step(idx: usize, has_gpu_driver: bool) -> bool {
+fn is_parallel_safe_step(idx: usize) -> bool {
     match idx {
         // 原生 Rust 注册表/独立策略项（统一在末尾重启 Explorer，不触发 MSI 安装互斥）
-        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 14 | 15 | 16 | 17 | 19 => true,
-        // 刷新率与 N 卡控制面板优化仅在未同时勾选显卡驱动安装时可并发
-        11 | 20 => !has_gpu_driver,
+        // 排除 7（卸载 OneDrive，会操作 {018D5C66-...} 键）、11（改刷新率）和 20（N 卡全屏缩放，与 11 共享 ChangeDisplaySettingsEx）
+        0 | 1 | 2 | 3 | 4 | 5 | 6 | 14 | 15 | 16 | 17 | 19 => true,
         _ => false,
     }
 }
@@ -187,15 +218,15 @@ pub fn run_opt_steps(app: AppHandle, steps: Vec<usize>, nvidia_app: bool) {
         return;
     }
     let total = steps.len();
-    if !try_begin_job(&app, "正在执行优化…", total) {
+    let Some(_guard) = try_begin_job(&app, "正在执行优化…", total) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         use std::collections::VecDeque;
         use std::sync::atomic::AtomicUsize;
         use std::sync::Mutex;
 
-        let has_gpu_driver = steps.contains(&10);
         let clear_desktop_bags = steps.contains(&3);
         let clear_icon_cache = steps.contains(&15);
         let need_explorer_restart = steps
@@ -204,7 +235,7 @@ pub fn run_opt_steps(app: AppHandle, steps: Vec<usize>, nvidia_app: bool) {
         let mut parallel_steps = Vec::new();
         let mut seq_steps = Vec::new();
         for idx in steps {
-            if is_parallel_safe_step(idx, has_gpu_driver) {
+            if is_parallel_safe_step(idx) {
                 parallel_steps.push(idx);
             } else {
                 seq_steps.push(idx);
@@ -286,7 +317,6 @@ pub fn run_opt_steps(app: AppHandle, steps: Vec<usize>, nvidia_app: bool) {
         );
         let _ = app.emit("opt-done", OptDonePayload { ok, skip, issue });
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -297,10 +327,11 @@ pub fn run_apps_install(app: AppHandle, indices: Vec<usize>, silent: bool) {
         return;
     }
     let total = indices.len();
-    if !try_begin_job(&app, &format!("正在安装 {total} 款软件…"), total) {
+    let Some(_guard) = try_begin_job(&app, &format!("正在安装 {total} 款软件…"), total) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         for (pos, idx) in indices.into_iter().enumerate() {
             let _ = app.emit(
                 "job-progress",
@@ -316,7 +347,6 @@ pub fn run_apps_install(app: AppHandle, indices: Vec<usize>, silent: bool) {
         let _ = app.emit("apps-installed", installed);
         emit_log(&app, "所选软件下载安装任务已结束。");
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -331,23 +361,19 @@ pub fn open_app_site(app: AppHandle, idx: usize) {
 
 #[tauri::command]
 pub fn open_repo_url() {
-    use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("cmd")
-        .args(["/c", "start", "", "https://github.com/awoaixxx/rust-optimizer"])
-        .creation_flags(0x0800_0000)
-        .spawn();
+    tasks::open_url("https://github.com/awoaixxx/rust-optimizer");
 }
 
 #[tauri::command]
 pub fn bsod_scan(app: AppHandle) {
-    if !try_begin_job(&app, "正在分析蓝屏转储…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在分析蓝屏转储…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let summary = tools::run_bsod_analysis(&|msg| emit_log(&app, &msg));
         let _ = app.emit("bsod-status", summary);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -371,48 +397,47 @@ pub fn rec_refresh(app: AppHandle) {
 
 #[tauri::command]
 pub fn rec_migrate(app: AppHandle, target: String, move_files: bool, sync_temp: bool) {
-    if !try_begin_job(&app, "正在迁移录制路径…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在迁移录制路径…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         tools::migrate_nvidia_recording_path(&target, move_files, sync_temp, &|msg| {
             emit_log(&app, &msg)
         });
         let p = tools::get_nvidia_recording_path();
         let _ = app.emit("rec-path", p);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn npi_prepare(app: AppHandle) {
-    if !try_begin_job(&app, "正在准备 NPI 工具…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在准备 NPI 工具…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let _ = tools::ensure_npi_downloaded(&|msg| emit_log(&app, &msg));
         let _ = app.emit("npi-rules", current_rules());
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn npi_open_gui(app: AppHandle) {
-    let msgs = RefCell::new(Vec::new());
-    tools::launch_npi_gui(&|m| msgs.borrow_mut().push(m));
-    for m in msgs.into_inner() {
-        emit_log(&app, &m);
-    }
+    std::thread::spawn(move || {
+        tools::launch_npi_gui(&|m| emit_log(&app, &m));
+    });
 }
 
 #[tauri::command]
 pub fn npi_scan(app: AppHandle) {
-    if !try_begin_job(&app, "正在扫描系统程序…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在扫描系统程序…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let list = tools::scan_running_apps();
         if list.is_empty() {
             emit_log(&app, "未扫描到可配置的程序。");
@@ -424,7 +449,6 @@ pub fn npi_scan(app: AppHandle) {
         }
         let _ = app.emit("npi-scanned", list);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -445,23 +469,24 @@ pub fn npi_apply(app: AppHandle, exe: String, mode: String) {
         "allow" => OverlayMode::Whitelist,
         _ => OverlayMode::Default,
     };
-    if !try_begin_job(&app, "正在写入覆盖层规则…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在写入覆盖层规则…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         tools::apply_overlay_rule(&exe, parsed, &|msg| emit_log(&app, &msg));
         let _ = app.emit("npi-rules", current_rules());
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn migrate_scan(app: AppHandle) {
-    if !try_begin_job(&app, "正在扫描 C 盘软件目录…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在扫描 C 盘软件目录…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let dest = tools::default_migrate_root();
         let list = tools::scan_migrate_candidates();
         let count = list.len();
@@ -470,7 +495,6 @@ pub fn migrate_scan(app: AppHandle) {
         let _ = app.emit("clean-hogs", list);
         let _ = app.emit("clean-status", format!("✔ 已扫描 C 盘软件目录：发现 {count} 个可迁移项"));
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -488,11 +512,16 @@ pub fn migrate_folders_batch(app: AppHandle, srcs: Vec<String>, dest_parent: Str
         emit_log(&app, "请先勾选至少 1 个要迁移的文件夹。");
         return;
     }
-    let total = srcs.len();
-    if !try_begin_job(&app, &format!("正在批量迁移 {total} 个文件夹…"), total) {
+    if CLEAN_RUNNING.load(Ordering::SeqCst) {
+        emit_log(&app, "后台垃圾清理正在进行中，请等待清理完成后再执行文件夹迁移。");
         return;
     }
+    let total = srcs.len();
+    let Some(_guard) = try_begin_job(&app, &format!("正在批量迁移 {total} 个文件夹…"), total) else {
+        return;
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let mut ok_count = 0usize;
         for (pos, src) in srcs.into_iter().enumerate() {
             let _ = app.emit(
@@ -514,11 +543,17 @@ pub fn migrate_folders_batch(app: AppHandle, srcs: Vec<String>, dest_parent: Str
             format!("✔ 批量迁移完成：成功 {ok_count} / {total} 个目录"),
         );
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 static CLEAN_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct CleanRunningGuard;
+impl Drop for CleanRunningGuard {
+    fn drop(&mut self) {
+        CLEAN_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
 
 #[tauri::command]
 pub fn clean_system_cache(app: AppHandle, deep: bool) {
@@ -526,65 +561,66 @@ pub fn clean_system_cache(app: AppHandle, deep: bool) {
         emit_log(&app, "后台垃圾清理正在进行中，请稍候…");
         return;
     }
+    let _guard = CleanRunningGuard;
     std::thread::spawn(move || {
+        let _guard = _guard;
         let summary = tools::run_system_cleanup(deep, &|msg| emit_log(&app, &msg));
         let _ = app.emit("clean-status", summary);
-        CLEAN_RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn scan_c_bloated(app: AppHandle, drives: Option<Vec<String>>) {
-    if !try_begin_job(&app, "正在排查大文件夹…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在排查大文件夹…", 1) else {
         return;
-    }
+    };
     let target_drives = drives.unwrap_or_default();
     std::thread::spawn(move || {
+        let _guard = _guard;
         let list = tools::scan_drives_bloated_folders(&target_drives, &|msg| emit_log(&app, &msg));
         let count = list.len();
         let _ = app.emit("clean-hogs", list);
         let _ = app.emit("clean-status", format!("✔ 文件排查完成：发现 {count} 个大文件夹"));
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn dx_smart_repair(app: AppHandle) {
-    if !try_begin_job(&app, "正在智能校验并修复运行库…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在智能校验并修复运行库…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let summary = tools::smart_repair_dx_and_vc(&|msg| emit_log(&app, &msg));
         let _ = app.emit("dx-status", summary);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn dx_full_repair(app: AppHandle) {
-    if !try_begin_job(&app, "正在下载并强制修复全套运行库…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在下载并强制修复全套运行库…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let summary = tools::force_repair_full_dx_and_vc(&|msg| emit_log(&app, &msg));
         let _ = app.emit("dx-status", summary);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn sfc_repair(app: AppHandle) {
-    if !try_begin_job(&app, "正在执行系统文件修复 (sfc /scannow)…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在执行系统文件修复 (sfc /scannow)…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let summary = tools::run_sfc_scan(&|msg| emit_log(&app, &msg));
         let _ = app.emit("dx-status", summary);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -623,27 +659,27 @@ pub fn ddu_launch(app: AppHandle) {
 
 #[tauri::command]
 pub fn nv_panel_repair(app: AppHandle) {
-    if !try_begin_job(&app, "正在静默修复 NVIDIA 控制面板…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在静默修复 NVIDIA 控制面板…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let status = tools::repair_nvidia_control_panel(&|msg| emit_log(&app, &msg));
         let _ = app.emit("nv-misc-status", status);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
 #[tauri::command]
 pub fn hibit_launch(app: AppHandle) {
-    if !try_begin_job(&app, "正在准备并启动 HiBit Uninstaller…", 1) {
+    let Some(_guard) = try_begin_job(&app, "正在准备并启动 HiBit Uninstaller…", 1) else {
         return;
-    }
+    };
     std::thread::spawn(move || {
+        let _guard = _guard;
         let status = tools::launch_hibit_uninstaller(&|msg| emit_log(&app, &msg));
         let _ = app.emit("hibit-status", status);
         let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -727,24 +763,38 @@ unsafe fn pwstr_to_string(pw: PWSTR) -> String {
     s
 }
 
+struct ComInitGuard(bool);
+impl ComInitGuard {
+    unsafe fn new() -> Self {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // S_OK (0) or S_FALSE (1) mean we owe a matching CoUninitialize().
+        Self(hr.0 == 0 || hr.0 == 1)
+    }
+}
+impl Drop for ComInitGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 unsafe fn pick_folder(owner: HWND, title: &str) -> Option<String> {
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let _com = ComInitGuard::new();
     let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
     let opts = dlg.GetOptions().unwrap_or_default();
     let _ = dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
     let t = wide(title);
     let _ = dlg.SetTitle(PCWSTR(t.as_ptr()));
-    let res = dlg.Show(owner).ok().and_then(|_| {
+    dlg.Show(owner).ok().and_then(|_| {
         let item = dlg.GetResult().ok()?;
         let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         Some(pwstr_to_string(pw))
-    });
-    CoUninitialize();
-    res
+    })
 }
 
 unsafe fn pick_exe_file(owner: HWND, title: &str) -> Option<String> {
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let _com = ComInitGuard::new();
     let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
     let opts = dlg.GetOptions().unwrap_or_default();
     let _ = dlg.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
@@ -757,17 +807,15 @@ unsafe fn pick_exe_file(owner: HWND, title: &str) -> Option<String> {
         pszSpec: PCWSTR(spec.as_ptr()),
     }];
     let _ = dlg.SetFileTypes(&filters);
-    let res = dlg.Show(owner).ok().and_then(|_| {
+    dlg.Show(owner).ok().and_then(|_| {
         let item = dlg.GetResult().ok()?;
         let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         Some(pwstr_to_string(pw))
-    });
-    CoUninitialize();
-    res
+    })
 }
 
 unsafe fn pick_save_log_file(owner: HWND, default_name: &str) -> Option<String> {
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let _com = ComInitGuard::new();
     let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
     let opts = dlg.GetOptions().unwrap_or_default();
     let _ = dlg.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
@@ -782,11 +830,9 @@ unsafe fn pick_save_log_file(owner: HWND, default_name: &str) -> Option<String> 
         pszSpec: PCWSTR(spec.as_ptr()),
     }];
     let _ = dlg.SetFileTypes(&filters);
-    let res = dlg.Show(owner).ok().and_then(|_| {
+    dlg.Show(owner).ok().and_then(|_| {
         let item = dlg.GetResult().ok()?;
         let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         Some(pwstr_to_string(pw))
-    });
-    CoUninitialize();
-    res
+    })
 }
