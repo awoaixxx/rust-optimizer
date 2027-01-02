@@ -14,9 +14,12 @@ const FILES: &[(&str, &str)] = &[
     ("VC2013_X64", "../payload/vc2013_x64.exe"),
     ("VC14_X86", "../payload/vc14_x86.exe"),
     ("VC14_X64", "../payload/vc14_x64.exe"),
-    ("WINRAR_X64", "../payloads/WinRAR_6.02_Setup.exe"),
+    ("WINRAR_X64", "../payloads/WinRAR_v7.30_x64_SC.exe"),
     ("MAS_AIO", "../payloads/MAS_AIO.cmd"),
     ("APP_ICONS", "../assets/app_icons.bin"),
+    ("DDU_EXE", "../payloads/DDU_v18.1.6.4.exe"),
+    ("TRANSPARENT_TASKBAR", "../payloads/TransparentTaskbar.exe"),
+    ("HIBIT_SETUP", "../payloads/HiBitUninstaller-setup-4.0.10.exe"),
 ];
 
 const TREES: &[(&str, &str)] = &[

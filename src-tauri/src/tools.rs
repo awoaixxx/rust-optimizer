@@ -1851,10 +1851,12 @@ fn is_target_runtime_dll(lower_name: &str) -> bool {
         "d3dcsx_",
         "xinput1_",
         "xaudio2_",
+        "xapofx1_",
         "x3daudio1_",
         "xactengine",
     ];
     const EXACT: &[&str] = &[
+        "xinput9_1_0.dll",
         "msvcr80.dll",
         "msvcp80.dll",
         "msvcr90.dll",
@@ -1940,7 +1942,257 @@ fn verify_and_clean_bad_runtime_dlls(log: Log) -> usize {
 }
 
 // ---------------------------------------------------------------- 运行库 / 全套 DirectX + SFC 强制修复
-fn download_and_run_full_dx(log: Log) -> bool {
+/// Exact DirectX DLL list aligned with DirectXRepairEnhanced's DirectXCatalog.
+fn standard_dx_dll_names() -> Vec<String> {
+    let mut files = Vec::with_capacity(64);
+    for i in 24..=43 {
+        files.push(format!("d3dx9_{i}.dll"));
+    }
+    for i in 33..=43 {
+        files.push(format!("d3dx10_{i}.dll"));
+    }
+    files.push("d3dx11_42.dll".into());
+    files.push("d3dx11_43.dll".into());
+    for i in 33..=43 {
+        files.push(format!("D3DCompiler_{i}.dll"));
+    }
+    files.push("D3DCompiler_47.dll".into());
+    files.push("d3dcsx_42.dll".into());
+    files.push("d3dcsx_43.dll".into());
+    for i in 1..=4 {
+        files.push(format!("xinput1_{i}.dll"));
+    }
+    files.push("xinput9_1_0.dll".into());
+    for i in 0..=7 {
+        files.push(format!("XAudio2_{i}.dll"));
+    }
+    for i in 1..=5 {
+        files.push(format!("XAPOFX1_{i}.dll"));
+    }
+    for i in 0..=7 {
+        files.push(format!("xactengine3_{i}.dll"));
+    }
+    files
+}
+
+fn find_missing_dx_dlls() -> Vec<(String, PathBuf, u16)> {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let targets = [
+        (Path::new(&sysroot).join("System32"), 0x8664u16),
+        (Path::new(&sysroot).join("SysWOW64"), 0x014Cu16),
+    ];
+    let names = standard_dx_dll_names();
+    let mut missing = Vec::new();
+    for (dir, expected_arch) in targets {
+        if !dir.exists() {
+            continue;
+        }
+        for name in &names {
+            let p = dir.join(name);
+            let ok = p.exists() && matches!(read_pe_machine(&p), Ok(m) if m == expected_arch);
+            if !ok {
+                missing.push((name.clone(), dir.clone(), expected_arch));
+            }
+        }
+    }
+    missing
+}
+
+fn cab_priority(cab_name: &str, base_token: &str, short_token: &str) -> u8 {
+    let cn = cab_name.to_ascii_lowercase();
+    if cn.contains(&base_token.to_ascii_lowercase()) {
+        3
+    } else if cn.contains(&short_token.to_ascii_lowercase()) {
+        2
+    } else {
+        1
+    }
+}
+
+fn fallback_extract_dx_dlls(extract_dir: &Path, log: Log) {
+    let missing = find_missing_dx_dlls();
+    if missing.is_empty() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(extract_dir) else {
+        return;
+    };
+    let all_cabs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("cab")).unwrap_or(false))
+        .collect();
+    if all_cabs.is_empty() {
+        return;
+    }
+
+    let tmp_cab = extract_dir.join("_cab_fallback");
+    let _ = std::fs::create_dir_all(&tmp_cab);
+    use std::os::windows::process::CommandExt;
+
+    for (dll_name, target_dir, expected_arch) in missing {
+        let suffix = if expected_arch == 0x8664 { "_x64.cab" } else { "_x86.cab" };
+        let base_token = dll_name.trim_end_matches(".dll");
+        let short_token = base_token.split('_').next().unwrap_or(base_token);
+        let mut cabs: Vec<&PathBuf> = all_cabs
+            .iter()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_ascii_lowercase().ends_with(suffix))
+                    .unwrap_or(false)
+            })
+            .collect();
+        cabs.sort_by_key(|p| {
+            let nm = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            std::cmp::Reverse(cab_priority(nm, base_token, short_token))
+        });
+
+        let extracted = tmp_cab.join(&dll_name);
+        for cab in cabs {
+            let _ = std::fs::remove_file(&extracted);
+            let f_arg = format!("-F:{dll_name}");
+            let _ = Command::new("expand.exe")
+                .args([
+                    cab.to_string_lossy().as_ref(),
+                    &f_arg,
+                    tmp_cab.to_string_lossy().as_ref(),
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            if !extracted.exists() {
+                continue;
+            }
+            if !matches!(read_pe_machine(&extracted), Ok(m) if m == expected_arch) {
+                continue;
+            }
+            let dest = target_dir.join(&dll_name);
+            if std::fs::copy(&extracted, &dest).is_ok() {
+                let arch_label = if expected_arch == 0x8664 { "x64" } else { "x86" };
+                let cab_name = cab.file_name().unwrap_or_default().to_string_lossy();
+                log(format!("  [CAB兜底] 已从 {cab_name} 提取并覆盖修复 {dll_name} ({arch_label})"));
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_cab);
+}
+
+fn check_and_repair_dx_registry(log: Log) {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, KEY_WRITE,
+        REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    };
+
+    let subkey_w: Vec<u16> = r"SOFTWARE\Microsoft\DirectX"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let ver_name: Vec<u16> = "Version".encode_utf16().chain(std::iter::once(0)).collect();
+    let inst_name: Vec<u16> = "InstalledVersion"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let fallback_ver: Vec<u16> = "4.09.00.0904"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let fallback_installed: [u8; 8] = [0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00];
+
+    for (label, flag) in [("64-bit", KEY_WOW64_64KEY), ("32-bit", KEY_WOW64_32KEY)] {
+        let mut hkey = HKEY::default();
+        let res = unsafe {
+            RegCreateKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(subkey_w.as_ptr()),
+                0,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_READ | KEY_WRITE | flag,
+                None,
+                &mut hkey,
+                None,
+            )
+        };
+        if res.is_err() {
+            log(format!("  [DX注册表] 无法打开/创建 ({label}) SOFTWARE\\Microsoft\\DirectX"));
+            continue;
+        }
+
+        let mut buf = [0u16; 128];
+        let mut bytes = (buf.len() * 2) as u32;
+        let mut ty = REG_VALUE_TYPE::default();
+        let ver_ok = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(ver_name.as_ptr()),
+                None,
+                Some(&mut ty),
+                Some(buf.as_mut_ptr() as *mut _),
+                Some(&mut bytes),
+            )
+        }
+        .is_ok()
+            && ty == REG_SZ
+            && {
+                let chars = (bytes as usize / 2).saturating_sub(1);
+                String::from_utf16_lossy(&buf[..chars]).starts_with("4.09.")
+            };
+
+        if !ver_ok {
+            let data = unsafe {
+                std::slice::from_raw_parts(
+                    fallback_ver.as_ptr() as *const u8,
+                    fallback_ver.len() * 2,
+                )
+            };
+            if unsafe { RegSetValueExW(hkey, PCWSTR(ver_name.as_ptr()), 0, REG_SZ, Some(data)) }.is_ok() {
+                log(format!("  [DX注册表] 已修复 ({label}) Version -> 4.09.00.0904"));
+            }
+        }
+
+        let mut ibuf = [0u8; 32];
+        let mut ibytes = ibuf.len() as u32;
+        let mut ity = REG_VALUE_TYPE::default();
+        let inst_ok = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(inst_name.as_ptr()),
+                None,
+                Some(&mut ity),
+                Some(ibuf.as_mut_ptr()),
+                Some(&mut ibytes),
+            )
+        }
+        .is_ok()
+            && ity == REG_BINARY
+            && ibytes >= 8;
+
+        if !inst_ok {
+            if unsafe {
+                RegSetValueExW(
+                    hkey,
+                    PCWSTR(inst_name.as_ptr()),
+                    0,
+                    REG_BINARY,
+                    Some(&fallback_installed),
+                )
+            }
+            .is_ok()
+            {
+                log(format!("  [DX注册表] 已修复 ({label}) InstalledVersion"));
+            }
+        }
+
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+pub(crate) fn download_and_run_full_dx(log: Log) -> bool {
     let dx_url = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe";
     let tmp = crate::tasks::temp_dir().join("dx_full_repair");
     let _ = std::fs::create_dir_all(&tmp);
@@ -1960,7 +2212,9 @@ fn download_and_run_full_dx(log: Log) -> bool {
         let dxsetup = extract_dir.join("DXSETUP.exe");
         if ex_status.map(|s| s.success()).unwrap_or(false) && dxsetup.exists() {
             log("▶ 正在运行完整版 DXSETUP.exe /silent 覆盖修复全部 DirectX DLL…".into());
-            crate::tasks::run_installer(log, &dxsetup, &["/silent"], "完整版 DirectX June 2010")
+            let ok = crate::tasks::run_installer(log, &dxsetup, &["/silent"], "完整版 DirectX June 2010");
+            fallback_extract_dx_dlls(&extract_dir, log);
+            ok
         } else {
             log("✘ 解压 DirectX 安装包失败。".into());
             false
@@ -1969,58 +2223,26 @@ fn download_and_run_full_dx(log: Log) -> bool {
         log("✘ 下载完整 DirectX 官方包失败，请检查网络连接。".into());
         false
     };
+    check_and_repair_dx_registry(log);
     let _ = std::fs::remove_dir_all(&tmp);
     dx_ok
 }
 
 pub fn smart_repair_dx_and_vc(log: Log) -> String {
-    log("▶ 开始执行智能校验修复（DX 增强版极速模式：仅修复缺失/错位/损坏项）…".into());
+    log("▶ 开始执行智能校验修复（联网下载，对齐 运行库修复.zip：仅修复缺失/错位/损坏项）…".into());
     let cleaned = verify_and_clean_bad_runtime_dlls(log);
-    crate::tasks::repair_vc_runtimes_selective(true, log);
+    crate::tasks::repair_vc_runtimes_online(true, log);
 
-    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let dx_core = [
-        "d3dx9_43.dll",
-        "d3dx10_43.dll",
-        "d3dx11_43.dll",
-        "D3DCompiler_43.dll",
-        "XInput1_3.dll",
-        "XAudio2_7.dll",
-    ];
-    let dx_legacy = [
-        "d3dx9_24.dll",
-        "d3dx9_30.dll",
-        "d3dx9_35.dll",
-        "d3dx9_39.dll",
-        "d3dx9_41.dll",
-        "d3dx9_42.dll",
-        "XAudio2_4.dll",
-        "XAudio2_6.dll",
-    ];
-    let any_missing = |list: &[&str]| -> bool {
-        list.iter().any(|dll| {
-            !Path::new(&sysroot).join("System32").join(dll).exists()
-                || !Path::new(&sysroot).join("SysWOW64").join(dll).exists()
-        })
-    };
-
-    let legacy_missing = any_missing(&dx_legacy);
-    let core_missing = any_missing(&dx_core);
-
-    let dx_ok = if legacy_missing {
-        log("  检测到早年 DirectX DLL 缺失，自动下载完整版 DirectX 补全…".into());
+    let missing_dx = find_missing_dx_dlls();
+    let dx_ok = if !missing_dx.is_empty() {
+        log(format!(
+            "  检测到 {} 个 DirectX DLL 缺失/异常，自动下载官方完整版 DirectX 补全（含 CAB 兜底）…",
+            missing_dx.len()
+        ));
         download_and_run_full_dx(log)
-    } else if core_missing {
-        log("  检测到核心 DirectX DLL 缺失，使用内置离线包快速修复…".into());
-        if let Some(dir) = crate::tasks::write_tree("directx", crate::tasks::payload::DIRECTX_TREE) {
-            let dxsetup = dir.join("DXSETUP.exe");
-            dxsetup.exists()
-                && crate::tasks::run_installer(log, &dxsetup, &["/silent"], "DirectX June 2010")
-        } else {
-            download_and_run_full_dx(log)
-        }
     } else {
-        log("✔ DirectX 全系列核心及经典 DLL 均完好，无需重复安装".into());
+        check_and_repair_dx_registry(log);
+        log("✔ DirectX 完整清单 DLL 均完好，无需重复下载安装".into());
         true
     };
 
@@ -2036,9 +2258,9 @@ pub fn smart_repair_dx_and_vc(log: Log) -> String {
 }
 
 pub fn force_repair_full_dx_and_vc(log: Log) -> String {
-    log("▶ 开始执行完整全量修复（DLL 校验 + 全部 VC++ 2005-2022 + 完整 DirectX）…".into());
+    log("▶ 开始执行完整全量修复（DLL 校验 + 联网 VC++ 2005-2022 + 完整 DirectX）…".into());
     verify_and_clean_bad_runtime_dlls(log);
-    crate::tasks::repair_vc_runtimes(log);
+    crate::tasks::repair_vc_runtimes_online(false, log);
     let dx_ok = download_and_run_full_dx(log);
     if dx_ok {
         let msg = "✔ 完整全量修复完成：已重装修复全部 VC++ 与完整 DirectX（2005-2010）组件";
@@ -2065,5 +2287,280 @@ pub fn run_sfc_scan(log: Log) -> String {
         "✔ 系统文件扫描与修复 (SFC) 完成，详情见日志".into()
     } else {
         "▲ SFC 扫描完成或需要重启后生效，详情见日志".into()
+    }
+}
+
+// ---------------------------------------------------------------- 内置透明任务栏工具
+pub fn transparent_taskbar_dir() -> PathBuf {
+    let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let dir = Path::new(&base).join("rust-optimizer").join("tools");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn launch_transparent_taskbar(log: Log) -> String {
+    if payload::TRANSPARENT_TASKBAR.is_empty() {
+        let msg = "✘ 内置透明任务栏程序缺失（构建时未放入 payloads/TransparentTaskbar.exe）";
+        log(msg.into());
+        return msg.into();
+    }
+    let dir = transparent_taskbar_dir();
+    let exe = dir.join("TransparentTaskbar.exe");
+    if !exe.exists() {
+        let Ok(raw) = zstd::bulk::decompress(payload::TRANSPARENT_TASKBAR, 64_000_000) else {
+            let msg = "✘ 解压内置 TransparentTaskbar.exe 失败";
+            log(msg.into());
+            return msg.into();
+        };
+        if let Err(e) = std::fs::write(&exe, raw) {
+            let msg = format!("✘ 写入 TransparentTaskbar.exe 失败: {e}");
+            log(msg.clone());
+            return msg;
+        }
+    }
+    match Command::new(&exe).current_dir(&dir).spawn() {
+        Ok(_) => {
+            let msg = format!("✔ 已启动透明任务栏：{}", exe.display());
+            log(msg.clone());
+            msg
+        }
+        Err(e) => {
+            let msg = format!("✘ 启动透明任务栏失败: {e}");
+            log(msg.clone());
+            msg
+        }
+    }
+}
+
+pub fn stop_transparent_taskbar(log: Log) -> String {
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/IM", "TransparentTaskbar.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let msg = "✔ 已尝试结束 TransparentTaskbar.exe 进程";
+    log(msg.into());
+    msg.into()
+}
+
+pub fn open_transparent_taskbar_folder(log: Log) {
+    let dir = transparent_taskbar_dir();
+    let _ = Command::new("explorer.exe").arg(&dir).spawn();
+    log(format!("已打开透明任务栏目录: {}", dir.display()));
+}
+
+// ---------------------------------------------------------------- 内置 DDU 驱动卸载工具
+pub fn launch_ddu(log: Log) -> String {
+    if payload::DDU_EXE.is_empty() {
+        let msg = "✘ 内置 DDU 安装包缺失（构建时未放入 payloads/DDU_v18.1.6.4.exe）";
+        log(msg.into());
+        return msg.into();
+    }
+    let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let dir = Path::new(&base).join("rust-optimizer").join("ddu");
+    let _ = std::fs::create_dir_all(&dir);
+    let exe = dir.join("DDU v18.1.6.4.exe");
+    if !exe.exists() {
+        let Ok(raw) = zstd::bulk::decompress(payload::DDU_EXE, 128_000_000) else {
+            let msg = "✘ 解压内置 DDU 失败";
+            log(msg.into());
+            return msg.into();
+        };
+        if let Err(e) = std::fs::write(&exe, raw) {
+            let msg = format!("✘ 写入 DDU 失败: {e}");
+            log(msg.clone());
+            return msg;
+        }
+    }
+    match Command::new(&exe).current_dir(&dir).spawn() {
+        Ok(_) => {
+            let msg = format!(
+                "✔ 已启动 DDU v18.1.6.4（{}）。提示：彻底卸载显卡驱动建议进入 Windows 安全模式运行。",
+                exe.display()
+            );
+            log(msg.clone());
+            msg
+        }
+        Err(e) => {
+            let msg = format!("✘ 启动 DDU 失败: {e}");
+            log(msg.clone());
+            msg
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 桌面右键不显示 NVIDIA 控制面板静默修复
+pub fn repair_nvidia_control_panel(log: Log) -> String {
+    log("▶ 开始静默修复桌面右键 NVIDIA 控制面板…".into());
+
+    // 1. 确保 NVIDIA Display Container 服务设为自动并启动
+    let (_, svc_out) = ps(r#"
+$svc = Get-Service -Name 'NVDisplay.ContainerLocalSystem' -ErrorAction SilentlyContinue
+if ($svc) {
+  Set-Service -Name 'NVDisplay.ContainerLocalSystem' -StartupType Automatic -ErrorAction SilentlyContinue
+  if ($svc.Status -ne 'Running') {
+    Start-Service -Name 'NVDisplay.ContainerLocalSystem' -ErrorAction SilentlyContinue
+    Write-Output "已启动 NVDisplay.ContainerLocalSystem 服务"
+  } else {
+    Write-Output "NVDisplay.ContainerLocalSystem 服务运行正常"
+  }
+} else {
+  Write-Output "▲ 未检测到 NVDisplay.ContainerLocalSystem 服务（可能未安装 NVIDIA 驱动）"
+}
+"#);
+    for line in svc_out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        log(format!("  {line}"));
+    }
+
+    // 2. 检测微软商店版 NVIDIA Control Panel 是否已安装
+    let (_, pkg_out) = ps(r#"
+$p = Get-AppxPackage -AllUsers -Name '*NVIDIAControlPanel*' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($p) {
+  Write-Output "INSTALLED|$($p.Version)|$($p.InstallLocation)"
+} else {
+  Write-Output "MISSING"
+}
+"#);
+    let trimmed = pkg_out.trim();
+    if let Some(rest) = trimmed.strip_prefix("INSTALLED|") {
+        let mut parts = rest.splitn(2, '|');
+        let ver = parts.next().unwrap_or("");
+        let loc = parts.next().unwrap_or("");
+        log(format!("  检测到已安装 NVIDIA Control Panel (v{ver})，正在静默重新注册外壳扩展…"));
+        let loc_esc = loc.replace('\'', "''");
+        let _ = ps(&format!(
+            r#"
+$mf = Join-Path '{loc_esc}' 'AppxManifest.xml'
+if (Test-Path $mf) {{
+  Add-AppxPackage -DisableDevelopmentMode -Register $mf -ErrorAction SilentlyContinue
+}}
+Restart-Service -Name 'NVDisplay.ContainerLocalSystem' -Force -ErrorAction SilentlyContinue
+"#
+        ));
+        let msg = format!("✔ NVIDIA Control Panel (v{ver}) 已重新注册并重启显示容器服务");
+        log(msg.clone());
+        return msg;
+    }
+
+    // 3. 未安装 -> 通过 winget 从微软商店静默安装官方包 (9NF8H0H7WMLT)
+    log("  未检测到 NVIDIA Control Panel，正在通过 winget 从微软商店静默下载安装…".into());
+    let (has_wg, _) = run_capture("where.exe", &["winget.exe"]);
+    if has_wg {
+        let (ok, out) = run_capture(
+            "winget.exe",
+            &[
+                "install",
+                "--id",
+                "9NF8H0H7WMLT",
+                "--source",
+                "msstore",
+                "--exact",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+                "--silent",
+            ],
+        );
+        for line in out.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev() {
+            if !line.trim().is_empty() {
+                log(format!("  {}", line.trim()));
+            }
+        }
+        if ok {
+            let _ = ps("Restart-Service -Name 'NVDisplay.ContainerLocalSystem' -Force -ErrorAction SilentlyContinue");
+            let msg = "✔ 已通过微软商店静默安装 NVIDIA Control Panel，右键桌面即可查看";
+            log(msg.into());
+            return msg.into();
+        }
+    } else {
+        log("  ▲ 未检测到 winget，无法静默从微软商店安装".into());
+    }
+
+    // 4. 兜底：拉起微软商店对应页面
+    let _ = ps("Start-Process 'ms-windows-store://pdp/?ProductId=9NF8H0H7WMLT'");
+    let msg = "▲ 静默安装未完成，已为你打开微软商店 NVIDIA Control Panel 页面，请手动点击获取";
+    log(msg.into());
+    msg.into()
+}
+
+// ---------------------------------------------------------------- 内置 HiBit Uninstaller 软件强行卸载
+fn find_hibit_exe() -> Option<PathBuf> {
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let mut cands = vec![
+        PathBuf::from(&pf86).join(r"HiBit Uninstaller\HiBitUninstaller.exe"),
+        PathBuf::from(&pf).join(r"HiBit Uninstaller\HiBitUninstaller.exe"),
+    ];
+    for b in b'D'..=b'Z' {
+        cands.push(PathBuf::from(format!("{}:\\HiBit Uninstaller\\HiBitUninstaller.exe", b as char)));
+    }
+    cands.into_iter().find(|p| p.exists())
+}
+
+pub fn launch_hibit_uninstaller(log: Log) -> String {
+    if let Some(exe) = find_hibit_exe() {
+        return match Command::new(&exe).spawn() {
+            Ok(_) => {
+                let msg = format!("✔ 已启动 HiBit Uninstaller：{}", exe.display());
+                log(msg.clone());
+                msg
+            }
+            Err(e) => {
+                let msg = format!("✘ 启动 HiBit Uninstaller 失败: {e}");
+                log(msg.clone());
+                msg
+            }
+        };
+    }
+
+    if payload::HIBIT_SETUP.is_empty() {
+        let msg = "✘ 内置 HiBit Uninstaller 安装包缺失（构建时未放入 payloads/HiBitUninstaller-setup-4.0.10.exe）";
+        log(msg.into());
+        return msg.into();
+    }
+
+    let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let dir = Path::new(&base).join("rust-optimizer").join("hibit");
+    let _ = std::fs::create_dir_all(&dir);
+    let setup = dir.join("HiBitUninstaller-setup-4.0.10.exe");
+    if !setup.exists() {
+        let Ok(raw) = zstd::bulk::decompress(payload::HIBIT_SETUP, 64_000_000) else {
+            let msg = "✘ 解压内置 HiBit Uninstaller 安装包失败";
+            log(msg.into());
+            return msg.into();
+        };
+        if let Err(e) = std::fs::write(&setup, raw) {
+            let msg = format!("✘ 写入 HiBit Uninstaller 安装包失败: {e}");
+            log(msg.clone());
+            return msg;
+        }
+    }
+
+    log("▶ 未检测到已安装的 HiBit Uninstaller，正在静默安装 v4.0.10…".into());
+    use std::os::windows::process::CommandExt;
+    let status = Command::new(&setup)
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    if status.map(|s| s.success()).unwrap_or(false) {
+        if let Some(exe) = find_hibit_exe() {
+            let _ = Command::new(&exe).spawn();
+            let msg = format!("✔ HiBit Uninstaller 安装完成并已启动：{}", exe.display());
+            log(msg.clone());
+            return msg;
+        }
+    }
+
+    // Fallback: launch installer UI so user can complete setup manually
+    match Command::new(&setup).spawn() {
+        Ok(_) => {
+            let msg = format!("▲ 静默安装未完成，已启动安装向导：{}", setup.display());
+            log(msg.clone());
+            msg
+        }
+        Err(e) => {
+            let msg = format!("✘ 启动 HiBit Uninstaller 安装包失败: {e}");
+            log(msg.clone());
+            msg
+        }
     }
 }

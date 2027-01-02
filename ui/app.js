@@ -100,8 +100,10 @@
     const titles = {
       bsod: "蓝屏分析",
       clean: "系统垃圾清理与文件夹迁移",
-      nvidia: "N 卡录制与覆盖层",
+      nvidia: "N 卡相关",
       dx: "运行库强制修复",
+      taskbar: "透明任务栏",
+      uninstall: "软件强行卸载",
     };
     if (!toolId) {
       hub.hidden = false;
@@ -481,6 +483,32 @@
       el.textContent = "正在执行系统文件扫描与修复 (sfc /scannow)…";
       invoke("sfc_repair");
     });
+    $("btn-nv-panel-repair").addEventListener("click", () => {
+      const el = $("nv-misc-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在静默检测并修复 NVIDIA 控制面板…";
+      invoke("nv_panel_repair");
+    });
+    $("btn-ddu-launch").addEventListener("click", () => {
+      const el = $("nv-misc-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在释放并启动 DDU v18.1.6.4…";
+      invoke("ddu_launch");
+    });
+    $("btn-tb-launch").addEventListener("click", () => {
+      const el = $("tb-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在释放并启动透明任务栏…";
+      invoke("tb_launch");
+    });
+    $("btn-tb-stop").addEventListener("click", () => invoke("tb_stop"));
+    $("btn-tb-dir").addEventListener("click", () => invoke("tb_open_dir"));
+    $("btn-hibit-launch").addEventListener("click", () => {
+      const el = $("hibit-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在准备并启动 HiBit Uninstaller v4.0.10…";
+      invoke("hibit_launch");
+    });
     $("btn-clean-fast").addEventListener("click", () => {
       const el = $("clean-status");
       el.classList.remove("status-green");
@@ -701,6 +729,21 @@
     await listen("dx-status", ({ payload }) => {
       const el = $("dx-status");
       el.classList.add("status-green");
+      el.textContent = payload;
+    });
+    await listen("nv-misc-status", ({ payload }) => {
+      const el = $("nv-misc-status");
+      el.classList.toggle("status-green", String(payload).startsWith("✔"));
+      el.textContent = payload;
+    });
+    await listen("tb-status", ({ payload }) => {
+      const el = $("tb-status");
+      el.classList.toggle("status-green", String(payload).startsWith("✔"));
+      el.textContent = payload;
+    });
+    await listen("hibit-status", ({ payload }) => {
+      const el = $("hibit-status");
+      el.classList.toggle("status-green", String(payload).startsWith("✔"));
       el.textContent = payload;
     });
     await listen("clean-status", ({ payload }) => {

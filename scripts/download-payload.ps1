@@ -103,4 +103,4 @@ Write-Host ".NET 3.5 subset: $((Get-ChildItem 'payload-tree\dotnet35' -Recurse -
 
 Write-Host 'Payload summary:'
 Get-ChildItem payload | Format-Table Name, Length
-Write-Host "WinRAR (committed): $((Get-Item 'payloads\WinRAR_6.02_Setup.exe').Length) bytes"
+Write-Host "WinRAR (committed): $((Get-Item 'payloads\WinRAR_v7.30_x64_SC.exe').Length) bytes"

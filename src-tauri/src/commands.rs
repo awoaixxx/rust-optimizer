@@ -589,6 +589,65 @@ pub fn sfc_repair(app: AppHandle) {
 }
 
 #[tauri::command]
+pub fn tb_launch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let status = tools::launch_transparent_taskbar(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("tb-status", status);
+    });
+}
+
+#[tauri::command]
+pub fn tb_stop(app: AppHandle) {
+    std::thread::spawn(move || {
+        let status = tools::stop_transparent_taskbar(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("tb-status", status);
+    });
+}
+
+#[tauri::command]
+pub fn tb_open_dir(app: AppHandle) {
+    let msgs = RefCell::new(Vec::new());
+    tools::open_transparent_taskbar_folder(&|m| msgs.borrow_mut().push(m));
+    for m in msgs.into_inner() {
+        emit_log(&app, &m);
+    }
+}
+
+#[tauri::command]
+pub fn ddu_launch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let status = tools::launch_ddu(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("nv-misc-status", status);
+    });
+}
+
+#[tauri::command]
+pub fn nv_panel_repair(app: AppHandle) {
+    if !try_begin_job(&app, "正在静默修复 NVIDIA 控制面板…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let status = tools::repair_nvidia_control_panel(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("nv-misc-status", status);
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn hibit_launch(app: AppHandle) {
+    if !try_begin_job(&app, "正在准备并启动 HiBit Uninstaller…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let status = tools::launch_hibit_uninstaller(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("hibit-status", status);
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
 pub fn get_log_export_text() -> String {
     logger::full_export_text()
 }

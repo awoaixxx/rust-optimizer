@@ -242,7 +242,7 @@ pub(crate) fn temp_dir() -> PathBuf {
 }
 
 /// Payloads are embedded zstd-compressed; decompress into the temp dir.
-fn write_payload(name: &str, bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn write_payload(name: &str, bytes: &[u8]) -> Option<PathBuf> {
     if bytes.is_empty() {
         return None;
     }
@@ -562,58 +562,83 @@ Write-Output "OneDrive 启动项和资源管理器入口残留已清理"
 }
 
 // ---------------------------------------------------------------- step 9
-// Force repair (sry 2026-12-31: 损坏也能修): never skip because a DLL is
-// present — a present-but-corrupt/outdated DLL must be overwritten by the
-// official installer. Presence detection is kept only as log info.
-struct VcItem {
+// Optimization step 9 uses embedded OFFLINE VC++ & DirectX Jun2010 payloads.
+// Tool page "运行库强制修复" calls repair_vc_runtimes_online() (matching 运行库修复.zip URLs).
+struct VcOfflineItem {
     name: &'static str,
-    dll: &'static str, // presence check in System32 (x64) / SysWOW64 (x86)
+    dll: &'static str,
     x64: bool,
     bytes: &'static [u8],
     file: &'static str,
-    args: &'static [&'static str],        // plain install (fallback)
-    repair_args: &'static [&'static str], // repair mode, tried first
+    args: &'static [&'static str],
+    repair_args: &'static [&'static str],
 }
 
-pub fn repair_vc_runtimes_selective(only_missing: bool, log: Log) {
+struct VcOnlineItem {
+    name: &'static str,
+    dll: &'static str,
+    x64: bool,
+    url: &'static str,
+    file: &'static str,
+    args: &'static [&'static str],
+    repair_args: &'static [&'static str],
+}
+
+fn is_valid_pe_installer(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() < 100_000 {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic).is_ok() && &magic == b"MZ"
+}
+
+fn is_vc_present(sysroot: &str, name: &str, dll: &str, x64: bool) -> bool {
+    let dir = if x64 { "System32" } else { "SysWOW64" };
+    let dll_path = Path::new(sysroot).join(dir).join(dll);
+    let winsxs_present = if name.contains("2005") || name.contains("2008") {
+        let needle = if name.contains("2005") { "vc80" } else { "vc90" };
+        std::fs::read_dir(Path::new(sysroot).join("WinSxS"))
+            .map(|entries| {
+                entries.flatten().any(|e| {
+                    e.file_name().to_string_lossy().to_ascii_lowercase().contains(needle)
+                })
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    dll_path.exists() || winsxs_present
+}
+
+pub fn repair_vc_runtimes_offline(log: Log) {
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let items = [
-        VcItem { name: "VC++ 2005 x86", dll: "msvcr80.dll", x64: false, bytes: payload::VC2005_X86, file: "vc2005_x86.exe", args: &["/q"], repair_args: &["/q"] },
-        VcItem { name: "VC++ 2005 x64", dll: "msvcr80.dll", x64: true, bytes: payload::VC2005_X64, file: "vc2005_x64.exe", args: &["/q"], repair_args: &["/q"] },
-        VcItem { name: "VC++ 2008 x86", dll: "msvcr90.dll", x64: false, bytes: payload::VC2008_X86, file: "vc2008_x86.exe", args: &["/q"], repair_args: &["/q"] },
-        VcItem { name: "VC++ 2008 x64", dll: "msvcr90.dll", x64: true, bytes: payload::VC2008_X64, file: "vc2008_x64.exe", args: &["/q"], repair_args: &["/q"] },
-        VcItem { name: "VC++ 2010 x86", dll: "msvcr100.dll", x64: false, bytes: payload::VC2010_X86, file: "vc2010_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2010 x64", dll: "msvcr100.dll", x64: true, bytes: payload::VC2010_X64, file: "vc2010_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2012 x86", dll: "msvcr110.dll", x64: false, bytes: payload::VC2012_X86, file: "vc2012_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2012 x64", dll: "msvcr110.dll", x64: true, bytes: payload::VC2012_X64, file: "vc2012_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2013 x86", dll: "msvcr120.dll", x64: false, bytes: payload::VC2013_X86, file: "vc2013_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2013 x64", dll: "msvcr120.dll", x64: true, bytes: payload::VC2013_X64, file: "vc2013_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2015-2022 x86", dll: "vcruntime140.dll", x64: false, bytes: payload::VC14_X86, file: "vc14_x86.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
-        VcItem { name: "VC++ 2015-2022 x64", dll: "vcruntime140.dll", x64: true, bytes: payload::VC14_X64, file: "vc14_x64.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2005 x86", dll: "msvcr80.dll", x64: false, bytes: payload::VC2005_X86, file: "vc2005_x86.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOfflineItem { name: "VC++ 2005 x64", dll: "msvcr80.dll", x64: true, bytes: payload::VC2005_X64, file: "vc2005_x64.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOfflineItem { name: "VC++ 2008 x86", dll: "msvcr90.dll", x64: false, bytes: payload::VC2008_X86, file: "vc2008_x86.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOfflineItem { name: "VC++ 2008 x64", dll: "msvcr90.dll", x64: true, bytes: payload::VC2008_X64, file: "vc2008_x64.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOfflineItem { name: "VC++ 2010 x86", dll: "msvcr100.dll", x64: false, bytes: payload::VC2010_X86, file: "vc2010_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2010 x64", dll: "msvcr100.dll", x64: true, bytes: payload::VC2010_X64, file: "vc2010_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2012 x86", dll: "msvcr110.dll", x64: false, bytes: payload::VC2012_X86, file: "vc2012_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2012 x64", dll: "msvcr110.dll", x64: true, bytes: payload::VC2012_X64, file: "vc2012_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2013 x86", dll: "msvcr120.dll", x64: false, bytes: payload::VC2013_X86, file: "vc2013_x86.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2013 x64", dll: "msvcr120.dll", x64: true, bytes: payload::VC2013_X64, file: "vc2013_x64.exe", args: &["/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2015-2022 x86", dll: "vcruntime140.dll", x64: false, bytes: payload::VC14_X86, file: "vc14_x86.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOfflineItem { name: "VC++ 2015-2022 x64", dll: "vcruntime140.dll", x64: true, bytes: payload::VC14_X64, file: "vc14_x64.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
     ];
     for it in &items {
-        let dir = if it.x64 { "System32" } else { "SysWOW64" };
-        let dll_path = Path::new(&sysroot).join(dir).join(it.dll);
-        let winsxs_present = if it.name.contains("2005") || it.name.contains("2008") {
-            let needle = if it.name.contains("2005") { "vc80" } else { "vc90" };
-            std::fs::read_dir(Path::new(&sysroot).join("WinSxS"))
-                .map(|entries| {
-                    entries.flatten().any(|e| {
-                        e.file_name().to_string_lossy().to_ascii_lowercase().contains(needle)
-                    })
-                })
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        let present = dll_path.exists() || winsxs_present;
-        if present && only_missing {
-            continue;
-        }
+        let present = is_vc_present(&sysroot, it.name, it.dll, it.x64);
         if present {
-            log(format!("  {} 已存在，强制修复中（覆盖损坏/旧版 DLL）...", it.name));
+            log(format!("  {} 已存在，离线包强制修复中（覆盖损坏/旧版 DLL）...", it.name));
         } else {
-            log(format!("  {} 缺失，安装中...", it.name));
+            log(format!("  {} 缺失，离线包安装中...", it.name));
         }
         match write_payload(it.file, it.bytes) {
             Some(exe) => {
@@ -622,24 +647,64 @@ pub fn repair_vc_runtimes_selective(only_missing: bool, log: Log) {
                     run_installer(log, &exe, it.args, it.name);
                 }
             }
-            None => log(format!("  {} 内置包缺失（构建时未下载 payload），无法离线修复", it.name)),
+            None => log(format!("  {} 内置离线包缺失，未修复", it.name)),
         }
     }
 }
 
-pub fn repair_vc_runtimes(log: Log) {
-    repair_vc_runtimes_selective(false, log);
+pub fn repair_vc_runtimes_online(only_missing: bool, log: Log) {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let vc_dir = temp_dir().join("vc");
+    let _ = std::fs::create_dir_all(&vc_dir);
+    let items = [
+        VcOnlineItem { name: "VC++ 2005 x86", dll: "msvcr80.dll", x64: false, url: "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x86.EXE", file: "vc_redist_2005.x86.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOnlineItem { name: "VC++ 2005 x64", dll: "msvcr80.dll", x64: true, url: "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x64.EXE", file: "vc_redist_2005.x64.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOnlineItem { name: "VC++ 2008 x86", dll: "msvcr90.dll", x64: false, url: "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe", file: "vc_redist_2008.x86.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOnlineItem { name: "VC++ 2008 x64", dll: "msvcr90.dll", x64: true, url: "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe", file: "vc_redist_2008.x64.exe", args: &["/q"], repair_args: &["/q"] },
+        VcOnlineItem { name: "VC++ 2010 x86", dll: "msvcr100.dll", x64: false, url: "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe", file: "vc_redist_2010.x86.exe", args: &["/q", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOnlineItem { name: "VC++ 2010 x64", dll: "msvcr100.dll", x64: true, url: "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe", file: "vc_redist_2010.x64.exe", args: &["/q", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOnlineItem { name: "VC++ 2012 x86", dll: "msvcr110.dll", x64: false, url: "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe", file: "vc_redist_2012.x86.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOnlineItem { name: "VC++ 2012 x64", dll: "msvcr110.dll", x64: true, url: "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe", file: "vc_redist_2012.x64.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOnlineItem { name: "VC++ 2013 x86", dll: "msvcr120.dll", x64: false, url: "https://aka.ms/highdpimfc2013x86enu", file: "vc_redist_2013.x86.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOnlineItem { name: "VC++ 2013 x64", dll: "msvcr120.dll", x64: true, url: "https://aka.ms/highdpimfc2013x64enu", file: "vc_redist_2013.x64.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOnlineItem { name: "VC++ 2015-2022 x86", dll: "vcruntime140.dll", x64: false, url: "https://aka.ms/vs/17/release/vc_redist.x86.exe", file: "vc_redist_2015_2022.x86.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+        VcOnlineItem { name: "VC++ 2015-2022 x64", dll: "vcruntime140.dll", x64: true, url: "https://aka.ms/vs/17/release/vc_redist.x64.exe", file: "vc_redist_2015_2022.x64.exe", args: &["/install", "/quiet", "/norestart"], repair_args: &["/repair", "/quiet", "/norestart"] },
+    ];
+    for it in &items {
+        let present = is_vc_present(&sysroot, it.name, it.dll, it.x64);
+        if present && only_missing {
+            continue;
+        }
+        if present {
+            log(format!("  {} 已存在，联网下载官方包强制修复中（覆盖损坏/旧版 DLL）...", it.name));
+        } else {
+            log(format!("  {} 缺失，联网下载官方包安装中...", it.name));
+        }
+        let exe = vc_dir.join(it.file);
+        if !is_valid_pe_installer(&exe) {
+            let _ = std::fs::remove_file(&exe);
+            if !download(log, it.url, &exe, None) || !is_valid_pe_installer(&exe) {
+                log(format!("  {} 官方包下载失败或校验未通过，跳过（继续后续项目）", it.name));
+                let _ = std::fs::remove_file(&exe);
+                continue;
+            }
+        }
+        if present {
+            if !run_installer(log, &exe, it.repair_args, it.name) {
+                log(format!("  {} 修复模式未成功，回退静默安装...", it.name));
+                run_installer(log, &exe, it.args, it.name);
+            }
+        } else {
+            run_installer(log, &exe, it.args, it.name);
+        }
+    }
 }
 
 pub fn step9_runtimes(log: Log) {
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    repair_vc_runtimes(log);
+    repair_vc_runtimes_offline(log);
 
-    // .NET Framework 4.8: Win10 1903+/Win11 ship it in-box, so the 121 MB
-    // offline installer is not embedded (v0.1.1 slimming). Force repair:
-    // even when present, fetch the official package (~121 MB download) and
-    // run it in repair mode so a corrupt install is fixed; when missing,
-    // install it. Download failure is logged and does not fail the step.
+    // .NET Framework 4.8: fetch official package (~121 MB) and run repair/install.
     let (_, rel) = ps(
         "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full' -ErrorAction SilentlyContinue).Release",
     );
@@ -666,16 +731,14 @@ pub fn step9_runtimes(log: Log) {
         log("  .NET 4.8 官方包下载失败，本项未修复（继续后续项目）".into());
     }
 
-    // DirectX June 2010 subset (DXSETUP + Jun2010 cabs, extracted from the
-    // official redist at build time; the full redist is 100 MB of mostly
-    // superseded 2005-2009 component versions).
+    // DirectX June 2010 subset (embedded offline payload)
     let dx_missing = !Path::new(&sysroot).join(r"System32\d3dx9_43.dll").exists()
         || !Path::new(&sysroot).join(r"SysWOW64\d3dx9_43.dll").exists()
         || !Path::new(&sysroot).join(r"System32\XInput1_3.dll").exists();
     if dx_missing {
-        log("  DirectX 旧版组件 (d3dx9/XInput) 缺失，安装中...".into());
+        log("  DirectX 旧版组件 (d3dx9/XInput) 缺失，离线包安装中...".into());
     } else {
-        log("  DirectX 旧版组件 (d3dx9/XInput) 已存在，强制修复中（DXSETUP 覆盖损坏文件）...".into());
+        log("  DirectX 旧版组件 (d3dx9/XInput) 已存在，离线包强制修复中（DXSETUP 覆盖损坏文件）...".into());
     }
     if let Some(dir) = write_tree("directx", payload::DIRECTX_TREE) {
         let dxsetup = dir.join("DXSETUP.exe");
@@ -685,11 +748,11 @@ pub fn step9_runtimes(log: Log) {
             log("  DirectX 内置子集缺少 DXSETUP.exe，未安装".into());
         }
     } else {
-        log("  DirectX 内置包缺失（构建时未准备 payload）".into());
+        log("  DirectX 内置离线包缺失".into());
     }
 }
 
-// ---------------------------------------------------------------- step 11
+// ---------------------------------------------------------------- step 10 (WinRAR)
 pub fn step11_winrar(log: Log) {
     let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
     let installed = Path::new(&pf).join(r"WinRAR\WinRAR.exe");
@@ -697,28 +760,26 @@ pub fn step11_winrar(log: Log) {
         log("  WinRAR 已安装，跳过".into());
         return;
     }
-    match write_payload("WinRAR_6.02_Setup.exe", payload::WINRAR_X64) {
+    match write_payload("WinRAR_v7.30_x64_SC.exe", payload::WINRAR_X64) {
         Some(exe) => {
-            if run_installer(log, &exe, &["/S"], "WinRAR 6.02 (sry 指定安装包, 静默)") {
-                // 关闭安装后弹窗/提示, 默认关联由安装程序完成
+            if run_installer(log, &exe, &["/S"], "WinRAR 7.30 x64 简体中文 (静默)") {
                 log_ps(
                     log,
                     r#"
 Stop-Process -Name WinRAR -Force -ErrorAction SilentlyContinue
 $key = 'HKCU:\Software\WinRAR'
 if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-# 关闭启动提示/技巧弹窗 (试用版购买提醒无法通过设置去除, 见 README)
 try { Set-ItemProperty -Path "$key\Interface" -Name 'ShowTip' -Value 0 -Type DWord -ErrorAction Stop } catch {}
 Write-Output "WinRAR 安装完成, 弹窗已关闭, 压缩格式按默认关联"
 "#,
                 );
             }
         }
-        None => log("  WinRAR 内置安装包缺失（构建时未下载 payload）".into()),
+        None => log("  WinRAR 内置安装包缺失（构建时未放入 payloads/WinRAR_v7.30_x64_SC.exe）".into()),
     }
 }
 
-// ---------------------------------------------------------------- step 12
+// ---------------------------------------------------------------- step 11 (gpu driver)
 fn gpu_names() -> Vec<String> {
     let (_, out) = ps(
         "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }",
@@ -1550,7 +1611,6 @@ pub fn step21_nvidia_control_panel(log: Log) {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct NvSettingValue {
-        value_type: u32, // 0 = DWORD
         u32_val: u32,
         _pad: [u8; 4096],
     }
@@ -1568,7 +1628,7 @@ pub fn step21_nvidia_control_panel(log: Log) {
         current_value: NvSettingValue,
     }
 
-    let apply_drs = |settings: &[(u32, u32)]| -> Result<(), i32> {
+    let apply_drs = |settings: &[(&str, u32, u32)]| -> Result<(usize, Vec<String>), i32> {
         unsafe {
             let qi_addr = GetProcAddress(hmod, windows::core::s!("nvapi_QueryInterface")).ok_or(-1)?;
             let qi: extern "C" fn(u32) -> *const c_void = transmute(qi_addr);
@@ -1584,7 +1644,7 @@ pub fn step21_nvidia_control_panel(log: Log) {
             let init = nv_fn!(0x0150_E828, extern "C" fn() -> i32);
             let create_sess = nv_fn!(0x0694_D52E, extern "C" fn(*mut *mut c_void) -> i32);
             let dest_sess = nv_fn!(0xDAD9_CFF8, extern "C" fn(*mut c_void) -> i32);
-            let load_set = nv_fn!(0x375B_FD6B, extern "C" fn(*mut c_void) -> i32);
+            let load_set = nv_fn!(0x375D_BD6B, extern "C" fn(*mut c_void) -> i32);
             let save_set = nv_fn!(0xFCBC_7E14, extern "C" fn(*mut c_void) -> i32);
             let get_base = nv_fn!(0xDA84_66A0, extern "C" fn(*mut c_void, *mut *mut c_void) -> i32);
             let set_setting = nv_fn!(0x577D_D202, extern "C" fn(*mut c_void, *mut c_void, *const NvDrsSettingV1) -> i32);
@@ -1595,7 +1655,7 @@ pub fn step21_nvidia_control_panel(log: Log) {
             if rc != 0 || sess.is_null() {
                 return Err(rc);
             }
-            let res = (|| -> Result<(), i32> {
+            let res = (|| -> Result<(usize, Vec<String>), i32> {
                 let rc = load_set(sess);
                 if rc != 0 {
                     return Err(rc);
@@ -1605,53 +1665,73 @@ pub fn step21_nvidia_control_panel(log: Log) {
                 if rc != 0 || base_prof.is_null() {
                     return Err(rc);
                 }
-                for &(id, val) in settings {
+                let mut applied = 0usize;
+                let mut skipped = Vec::new();
+                for &(label, id, val) in settings {
                     let mut st: NvDrsSettingV1 = zeroed();
                     st.version = (1 << 16) | (size_of::<NvDrsSettingV1>() as u32);
                     st.setting_id = id;
                     st.setting_type = 0; // NVDRS_DWORD_TYPE
-                    st.current_value.value_type = 0;
                     st.current_value.u32_val = val;
                     let rc = set_setting(sess, base_prof, &st);
-                    if rc != 0 {
-                        return Err(rc);
+                    if rc == 0 {
+                        applied += 1;
+                    } else {
+                        skipped.push(format!("{label}(0x{id:08X}={rc})"));
                     }
                 }
                 let rc = save_set(sess);
                 if rc != 0 {
                     return Err(rc);
                 }
-                Ok(())
+                Ok((applied, skipped))
             })();
             let _ = dest_sess(sess);
             res
         }
     };
 
-    // 第一步：先应用「通过预览调整图像设置 -> 侧重性能」基础预设并保存
-    // 0x00849955: 纹理过滤-各向异性采样优化=开(1)
-    // 0x002ECAF2: 纹理过滤-三线性优化=开(1)
-    // 0x0019BB68: 纹理过滤-负LOD偏移=允许(0)
-    // 0x00CE2691: 纹理过滤-质量=性能(1)
-    match apply_drs(&[
-        (0x0084_9955, 1),
-        (0x002E_CAF2, 1),
-        (0x0019_BB68, 0),
-        (0x00CE_2691, 1),
-    ]) {
-        Ok(()) => log("  1) 已应用「侧重性能」基础预设并保存".into()),
-        Err(e) => log(format!("  ▲ 应用「侧重性能」预设失败 (NVAPI={e})")),
-    }
+    // 第一步：严格按截图配置「管理 3D 设置 -> 全局设置」（全部经官方 NvApiDriverSettings.h / Reference.xml 核实）
+    let global_3d: &[(&str, u32, u32)] = &[
+        ("OpenGL GDI 兼容性=自动", 0x2072_C5A3, 0x0000_0002),
+        ("Vulkan/OpenGL 现行方法=自动", 0x20D6_90F8, 0x0000_0002),
+        ("三重缓冲=关", 0x20FD_D1F9, 0x0000_0000),
+        ("低延时模式=关", 0x007B_A09E, 0x0000_0000),
+        ("各向异性过滤模式=自定义", 0x10D2_BB16, 0x0000_0001),
+        ("各向异性过滤等级=关", 0x101E_61A9, 0x0000_0001),
+        ("后台最大帧率=关", 0x1083_5005, 0x0000_0000),
+        ("后台最大帧率(NVCPL)=关", 0x1083_5006, 0x0000_0000),
+        ("垂直同步=关", 0x00A8_79CF, 0x0841_6747),
+        ("MFAA=关", 0x0098_C1AC, 0x0000_0000),
+        ("平滑处理-FXAA=关", 0x1074_C972, 0x0000_0000),
+        ("平滑处理-模式=覆盖(关)", 0x107E_FC5B, 0x0000_0001),
+        ("平滑处理-方法=无", 0x10D7_73D2, 0x0000_0000),
+        ("平滑处理-灰度纠正=开", 0x107D_639D, 0x0000_0001),
+        ("最大帧速率=关", 0x1083_5002, 0x0000_0000),
+        ("环境光吸收=关", 0x0066_7329, 0x0000_0000),
+        ("电源管理模式=最高性能优先", 0x1057_EB71, 0x0000_0001),
+        ("着色器缓存=开", 0x0019_8FFF, 0x0000_0001),
+        ("着色器缓存大小=默认", 0x00AC_8497, 0x0000_4000),
+        ("纹理过滤-三线性优化=开", 0x002E_CAF2, 0x0000_0000),
+        ("纹理过滤-各向异性采样优化=开", 0x00E7_3211, 0x0000_0001),
+        ("纹理过滤-负LOD偏移=允许", 0x0019_BB68, 0x0000_0000),
+        ("纹理过滤-质量=高性能", 0x00CE_2691, 0x0000_0014),
+        ("线程优化=自动", 0x20C1_221E, 0x0000_0000),
+        ("虚拟现实预渲染帧数=1", 0x1011_1133, 0x0000_0001),
+        ("首选刷新率=应用程序控制", 0x0064_B541, 0x0000_0000),
+    ];
 
-    // 第二步：再在全局「管理 3D 设置」中覆盖电源管理模式与纹理过滤质量
-    // 0x1057EB71: 电源管理模式 = 最高性能优先(1)
-    // 0x00CE2691: 纹理过滤-质量 = 高性能(2)
-    match apply_drs(&[
-        (0x1057_EB71, 1),
-        (0x00CE_2691, 2),
-    ]) {
-        Ok(()) => log("  2) 已设置管理 3D：电源管理模式=最高性能优先，纹理过滤质量=高性能".into()),
-        Err(e) => log(format!("  ▲ 修改管理 3D 设置失败 (NVAPI={e})")),
+    match apply_drs(global_3d) {
+        Ok((applied, skipped)) => {
+            log(format!(
+                "  1) 已应用「管理 3D 设置（全局）」并保存：{applied}/{} 项成功",
+                global_3d.len()
+            ));
+            if !skipped.is_empty() {
+                log(format!("  ▲ 以下条目被当前驱动跳过：{}", skipped.join("，")));
+            }
+        }
+        Err(e) => log(format!("  ▲ 应用「管理 3D 设置」失败 (NVAPI={e})")),
     }
 
     unsafe {
@@ -1773,8 +1853,8 @@ pub const STEP_NAMES: [&str; STEP_COUNT] = [
     "6. 关闭鼠标精准（提高指针精确度）",
     "7. 电源计划切高性能",
     "8. 卸载小娜 + OneDrive（卸干净）",
-    "9. 运行库修复（DirectX + VC++ + .NET，内置离线）",
-    "10. 安装 WinRAR 6.02（内置指定安装包，静默）",
+    "9. 运行库修复（DirectX + VC++ 2005-2022 + .NET，内置离线）",
+    "10. 安装 WinRAR 7.30 x64（内置安装包，静默）",
     "11. 显卡驱动检测安装（40系581.08/其他最新，联网）",
     "12. 设置显示器最高刷新率",
     "13. 主板 WiFi/蓝牙驱动（没驱动才装，官方联网）",
@@ -1819,7 +1899,7 @@ pub const STEP_META: [StepMeta; STEP_COUNT] = [
     StepMeta { category: 1, label: "7. 电源计划切高性能" },
     StepMeta { category: 1, label: "8. 卸载小娜 + OneDrive" },
     StepMeta { category: 2, label: "9. 离线运行库修复 (DX / VC++)" },
-    StepMeta { category: 2, label: "10. 安装 WinRAR 6.02" },
+    StepMeta { category: 2, label: "10. 安装 WinRAR 7.30 x64" },
     StepMeta { category: 3, label: "11. 显卡驱动检测安装" },
     StepMeta { category: 3, label: "12. 设置显示器最高刷新率" },
     StepMeta { category: 3, label: "13. 主板 WiFi / 蓝牙驱动" },
