@@ -1244,11 +1244,19 @@ input:checked + .switch::before {
 .drive-check-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   padding: 2px 2px;
   font-size: 12px;
   color: var(--ink-muted);
+}
+
+.drive-check-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .drive-chk-label {

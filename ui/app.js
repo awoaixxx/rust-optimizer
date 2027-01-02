@@ -101,6 +101,7 @@
       bsod: "蓝屏分析",
       clean: "系统垃圾清理与文件夹迁移",
       nvidia: "N 卡录制与覆盖层",
+      dx: "运行库强制修复",
     };
     if (!toolId) {
       hub.hidden = false;
@@ -462,6 +463,24 @@
     $("btn-repo").addEventListener("click", () => invoke("open_repo_url"));
     $("btn-bsod-scan").addEventListener("click", () => invoke("bsod_scan"));
     $("btn-bsod-open").addEventListener("click", () => invoke("open_minidump"));
+    $("btn-dx-smart-repair").addEventListener("click", () => {
+      const el = $("dx-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在极速校验 DX 与 VC++ DLL 并修复缺失/异常项…";
+      invoke("dx_smart_repair");
+    });
+    $("btn-dx-full-repair").addEventListener("click", () => {
+      const el = $("dx-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在后台下载官方完整版 DirectX 并全量重装修复 VC++ 与 DX…";
+      invoke("dx_full_repair");
+    });
+    $("btn-sfc-repair").addEventListener("click", () => {
+      const el = $("dx-status");
+      el.classList.remove("status-green");
+      el.textContent = "正在执行系统文件扫描与修复 (sfc /scannow)…";
+      invoke("sfc_repair");
+    });
     $("btn-clean-fast").addEventListener("click", () => {
       const el = $("clean-status");
       el.classList.remove("status-green");
@@ -494,6 +513,17 @@
       el.classList.remove("status-green");
       el.textContent = "正在扫描 C 盘可迁移软件目录…";
       invoke("migrate_scan");
+    });
+    $("btn-clean-select-all").addEventListener("click", () => {
+      const selectable = (state.hogItems || []).filter((it) => !it.is_junction);
+      if (selectable.length === 0) return;
+      const allSelected = selectable.every((it) => state.hogChecked.has(it.src));
+      if (allSelected) {
+        state.hogChecked.clear();
+      } else {
+        selectable.forEach((it) => state.hogChecked.add(it.src));
+      }
+      renderCleanHogs();
     });
     $("btn-clean-mig-dest").addEventListener("click", async () => {
       const dir = await invoke("pick_folder_dialog", { title: "选择清理迁移目标父目录" });
@@ -667,6 +697,11 @@
     });
     await listen("bsod-status", ({ payload }) => {
       $("bsod-status").textContent = payload;
+    });
+    await listen("dx-status", ({ payload }) => {
+      const el = $("dx-status");
+      el.classList.add("status-green");
+      el.textContent = payload;
     });
     await listen("clean-status", ({ payload }) => {
       const el = $("clean-status");

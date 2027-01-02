@@ -157,6 +157,15 @@
                 </div>
                 <div class="tile-title">N 卡录制与覆盖层</div>
               </button>
+
+              <button class="glass-card tool-tile" data-tool="dx" type="button">
+                <div class="tile-icon tone-slate">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+                  </svg>
+                </div>
+                <div class="tile-title">运行库强制修复</div>
+              </button>
             </div>
           </div>
 
@@ -188,7 +197,10 @@
                 </div>
               </div>
               <div class="card-sub" id="clean-status"></div>
-              <div class="drive-check-row" id="clean-drive-checks"></div>
+              <div class="drive-check-row">
+                <div class="drive-check-list" id="clean-drive-checks"></div>
+                <button class="glass-btn xs-btn" id="btn-clean-select-all" type="button">全选</button>
+              </div>
               <div class="rules-box inline-list" id="clean-hog-list"></div>
               <div class="input-row">
                 <input class="glass-input" id="input-clean-mig-dest" type="text" placeholder="选择迁移目标目录（如 D:\软件迁移）" />
@@ -251,6 +263,18 @@
                 </div>
                 <div class="rules-box inline-list" id="npi-pick-list"></div>
                 <div class="rules-box inline-list" id="npi-rules" hidden></div>
+              </div>
+            </div>
+
+            <div class="glass-card tool-card tool-panel" data-tool-panel="dx" hidden>
+              <div class="card-head">
+                <span class="card-title">运行库与系统 DLL 强制修复</span>
+              </div>
+              <div class="card-sub" id="dx-status"></div>
+              <div class="tool-actions">
+                <button class="glass-btn sm-btn strong" id="btn-dx-smart-repair" type="button">极速模式</button>
+                <button class="glass-btn sm-btn" id="btn-dx-full-repair" type="button">完整模式</button>
+                <button class="glass-btn sm-btn" id="btn-sfc-repair" type="button">系统文件修复 (SFC)</button>
               </div>
             </div>
           </div>

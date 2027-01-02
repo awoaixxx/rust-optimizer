@@ -1370,36 +1370,6 @@ pub fn scan_migrate_candidates() -> Vec<MigrateItem> {
     items
 }
 
-pub fn inspect_manual_migrate_folder(path_str: &str) -> Result<MigrateItem, String> {
-    let clean = path_str.trim().trim_end_matches(['\\', '/']);
-    if clean.is_empty() {
-        return Err("请先选择或输入文件夹路径。".into());
-    }
-    let p = Path::new(clean);
-    if !p.exists() || !p.is_dir() {
-        return Err(format!("文件夹不存在：{clean}"));
-    }
-    if is_protected_system_path(p) {
-        return Err(format!("安全拦截：禁止迁移系统关键目录 ({clean})"));
-    }
-    if is_reparse_point(p) {
-        return Err(format!("该目录已是目录连接，无需重复迁移：{clean}"));
-    }
-    let name = p
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(clean)
-        .to_string();
-    let size_mb = dir_size_bytes(p, 0) / (1024 * 1024);
-    Ok(MigrateItem {
-        name,
-        src: clean.to_string(),
-        size_mb,
-        is_junction: false,
-        target: String::new(),
-    })
-}
-
 pub fn check_folder_junction_status(path_str: &str) -> String {
     let clean = path_str.trim().trim_end_matches(['\\', '/']);
     if clean.is_empty() {
@@ -1850,5 +1820,250 @@ pub fn migrate_folder_with_junction(src_str: &str, dest_parent_str: &str, log: L
             log(format!("✘ 启动 mklink 失败: {e}"));
             false
         }
+    }
+}
+
+fn read_pe_machine(path: &Path) -> Result<u16, &'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|_| "unreadable")?;
+    let mut dos = [0u8; 64];
+    if f.read_exact(&mut dos).is_err() || &dos[0..2] != b"MZ" {
+        return Err("无效 MZ 文件头");
+    }
+    let lfanew = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]) as u64;
+    if !(64..=1024 * 1024).contains(&lfanew) {
+        return Err("无效 PE 偏移");
+    }
+    f.seek(SeekFrom::Start(lfanew)).map_err(|_| "PE 偏移越界")?;
+    let mut pe = [0u8; 6];
+    if f.read_exact(&mut pe).is_err() || &pe[0..4] != b"PE\0\0" {
+        return Err("无效 PE 签名");
+    }
+    Ok(u16::from_le_bytes([pe[4], pe[5]]))
+}
+
+fn is_target_runtime_dll(lower_name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "d3dx9_",
+        "d3dx10_",
+        "d3dx11_",
+        "d3dcompiler_",
+        "d3dcsx_",
+        "xinput1_",
+        "xaudio2_",
+        "x3daudio1_",
+        "xactengine",
+    ];
+    const EXACT: &[&str] = &[
+        "msvcr80.dll",
+        "msvcp80.dll",
+        "msvcr90.dll",
+        "msvcp90.dll",
+        "msvcr100.dll",
+        "msvcp100.dll",
+        "msvcr110.dll",
+        "msvcp110.dll",
+        "msvcr120.dll",
+        "msvcp120.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "msvcp140.dll",
+        "concrt140.dll",
+        "vcomp140.dll",
+    ];
+    if !lower_name.ends_with(".dll") {
+        return false;
+    }
+    PREFIXES.iter().any(|p| lower_name.starts_with(p)) || EXACT.contains(&lower_name)
+}
+
+fn verify_and_clean_bad_runtime_dlls(log: Log) -> usize {
+    let t0 = std::time::Instant::now();
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let targets = [
+        (Path::new(&sysroot).join("System32"), 0x8664u16, "64位 (System32)"),
+        (Path::new(&sysroot).join("SysWOW64"), 0x014Cu16, "32位 (SysWOW64)"),
+    ];
+    let mut checked = 0usize;
+    let mut cleaned = 0usize;
+
+    for (dir, expected_machine, label) in targets {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if !is_target_runtime_dll(&name) {
+                continue;
+            }
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            checked += 1;
+            match read_pe_machine(&p) {
+                Ok(m) if m == expected_machine => {}
+                Ok(m) => {
+                    let actual = match m {
+                        0x8664 => "64位",
+                        0x014C => "32位",
+                        _ => "未知架构",
+                    };
+                    log(format!(
+                        "  ⚠ 发现位数错位 DLL（应为{label}，实际为{actual}）：{}",
+                        p.display()
+                    ));
+                    if std::fs::remove_file(&p).is_ok() {
+                        cleaned += 1;
+                        log(format!("    已移除错位文件，准备重装修复：{}", p.display()));
+                    }
+                }
+                Err("unreadable") => {}
+                Err(reason) => {
+                    log(format!("  ⚠ 发现损坏 DLL（{reason}）：{}", p.display()));
+                    if std::fs::remove_file(&p).is_ok() {
+                        cleaned += 1;
+                        log(format!("    已移除损坏文件，准备重装修复：{}", p.display()));
+                    }
+                }
+            }
+        }
+    }
+
+    let ms = t0.elapsed().as_millis();
+    if cleaned == 0 {
+        log(format!("✔ Rust PE 校验完成：共检测 {checked} 个 DX/VC++ DLL，未发现错位或损坏（耗时 {ms} ms）"));
+    } else {
+        log(format!("✔ Rust PE 校验完成：共检测 {checked} 个 DLL，已清理 {cleaned} 个异常文件（耗时 {ms} ms）"));
+    }
+    cleaned
+}
+
+// ---------------------------------------------------------------- 运行库 / 全套 DirectX + SFC 强制修复
+fn download_and_run_full_dx(log: Log) -> bool {
+    let dx_url = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe";
+    let tmp = crate::tasks::temp_dir().join("dx_full_repair");
+    let _ = std::fs::create_dir_all(&tmp);
+    let redist_exe = tmp.join("directx_Jun2010_redist.exe");
+    let extract_dir = tmp.join("extracted");
+    let _ = std::fs::create_dir_all(&extract_dir);
+
+    log("▶ 正在后台下载微软官方完整 DirectX 安装包（约 95 MB，含 2005-2010 全版本 DLL）…".into());
+    let dx_ok = if crate::tasks::download(log, dx_url, &redist_exe, None) {
+        log("▶ 正在静默解压 DirectX 安装包…".into());
+        use std::os::windows::process::CommandExt;
+        let t_arg = format!("/T:{}", extract_dir.to_string_lossy());
+        let ex_status = Command::new(&redist_exe)
+            .args(["/Q", &t_arg])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        let dxsetup = extract_dir.join("DXSETUP.exe");
+        if ex_status.map(|s| s.success()).unwrap_or(false) && dxsetup.exists() {
+            log("▶ 正在运行完整版 DXSETUP.exe /silent 覆盖修复全部 DirectX DLL…".into());
+            crate::tasks::run_installer(log, &dxsetup, &["/silent"], "完整版 DirectX June 2010")
+        } else {
+            log("✘ 解压 DirectX 安装包失败。".into());
+            false
+        }
+    } else {
+        log("✘ 下载完整 DirectX 官方包失败，请检查网络连接。".into());
+        false
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    dx_ok
+}
+
+pub fn smart_repair_dx_and_vc(log: Log) -> String {
+    log("▶ 开始执行智能校验修复（DX 增强版极速模式：仅修复缺失/错位/损坏项）…".into());
+    let cleaned = verify_and_clean_bad_runtime_dlls(log);
+    crate::tasks::repair_vc_runtimes_selective(true, log);
+
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let dx_core = [
+        "d3dx9_43.dll",
+        "d3dx10_43.dll",
+        "d3dx11_43.dll",
+        "D3DCompiler_43.dll",
+        "XInput1_3.dll",
+        "XAudio2_7.dll",
+    ];
+    let dx_legacy = [
+        "d3dx9_24.dll",
+        "d3dx9_30.dll",
+        "d3dx9_35.dll",
+        "d3dx9_39.dll",
+        "d3dx9_41.dll",
+        "d3dx9_42.dll",
+        "XAudio2_4.dll",
+        "XAudio2_6.dll",
+    ];
+    let any_missing = |list: &[&str]| -> bool {
+        list.iter().any(|dll| {
+            !Path::new(&sysroot).join("System32").join(dll).exists()
+                || !Path::new(&sysroot).join("SysWOW64").join(dll).exists()
+        })
+    };
+
+    let legacy_missing = any_missing(&dx_legacy);
+    let core_missing = any_missing(&dx_core);
+
+    let dx_ok = if legacy_missing {
+        log("  检测到早年 DirectX DLL 缺失，自动下载完整版 DirectX 补全…".into());
+        download_and_run_full_dx(log)
+    } else if core_missing {
+        log("  检测到核心 DirectX DLL 缺失，使用内置离线包快速修复…".into());
+        if let Some(dir) = crate::tasks::write_tree("directx", crate::tasks::payload::DIRECTX_TREE) {
+            let dxsetup = dir.join("DXSETUP.exe");
+            dxsetup.exists()
+                && crate::tasks::run_installer(log, &dxsetup, &["/silent"], "DirectX June 2010")
+        } else {
+            download_and_run_full_dx(log)
+        }
+    } else {
+        log("✔ DirectX 全系列核心及经典 DLL 均完好，无需重复安装".into());
+        true
+    };
+
+    if dx_ok {
+        if cleaned > 0 {
+            format!("✔ 智能修复完成：已清理并重装 {cleaned} 个异常 DLL，运行库均已就绪")
+        } else {
+            "✔ 智能校验完成：所有 DX 与 VC++ 运行库均已就绪".into()
+        }
+    } else {
+        "▲ VC++ 缺失项已处理，但 DirectX 修复未完全成功（请查看日志）".into()
+    }
+}
+
+pub fn force_repair_full_dx_and_vc(log: Log) -> String {
+    log("▶ 开始执行完整全量修复（DLL 校验 + 全部 VC++ 2005-2022 + 完整 DirectX）…".into());
+    verify_and_clean_bad_runtime_dlls(log);
+    crate::tasks::repair_vc_runtimes(log);
+    let dx_ok = download_and_run_full_dx(log);
+    if dx_ok {
+        let msg = "✔ 完整全量修复完成：已重装修复全部 VC++ 与完整 DirectX（2005-2010）组件";
+        log(msg.into());
+        msg.into()
+    } else {
+        let msg = "▲ VC++ 已修复，但完整 DirectX 下载或安装未完成（请查看日志）";
+        log(msg.into());
+        msg.into()
+    }
+}
+
+pub fn run_sfc_scan(log: Log) -> String {
+    log("▶ 正在运行 Windows 系统文件检查与修复 (sfc /scannow)，可能需要几分钟…".into());
+    let (ok, out) = run_capture("sfc.exe", &["/scannow"]);
+    let cleaned: String = out
+        .chars()
+        .filter(|&c| c != '\0')
+        .collect();
+    for line in cleaned.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        log(format!("  {line}"));
+    }
+    if ok {
+        "✔ 系统文件扫描与修复 (SFC) 完成，详情见日志".into()
+    } else {
+        "▲ SFC 扫描完成或需要重启后生效，详情见日志".into()
     }
 }

@@ -172,8 +172,8 @@ pub fn get_init_state() -> InitState {
 
 fn is_parallel_safe_step(idx: usize, has_gpu_driver: bool) -> bool {
     match idx {
-        // 纯注册表/独立策略项（不重启 Explorer、不触发 MSI 安装互斥）
-        0 | 1 | 2 | 5 | 6 | 7 | 14 | 17 | 19 => true,
+        // 原生 Rust 注册表/独立策略项（统一在末尾重启 Explorer，不触发 MSI 安装互斥）
+        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 14 | 15 | 16 | 17 | 19 => true,
         // 刷新率与 N 卡控制面板优化仅在未同时勾选显卡驱动安装时可并发
         11 | 20 => !has_gpu_driver,
         _ => false,
@@ -196,6 +196,11 @@ pub fn run_opt_steps(app: AppHandle, steps: Vec<usize>, nvidia_app: bool) {
         use std::sync::Mutex;
 
         let has_gpu_driver = steps.contains(&10);
+        let clear_desktop_bags = steps.contains(&3);
+        let clear_icon_cache = steps.contains(&15);
+        let need_explorer_restart = steps
+            .iter()
+            .any(|s| matches!(s, 3 | 4 | 13 | 15 | 16));
         let mut parallel_steps = Vec::new();
         let mut seq_steps = Vec::new();
         for idx in steps {
@@ -264,6 +269,12 @@ pub fn run_opt_steps(app: AppHandle, steps: Vec<usize>, nvidia_app: bool) {
             );
             let outcome = tasks::run_step(idx, nvidia_app, &|msg| emit_log(&app, &msg));
             record_outcome(outcome);
+        }
+
+        if need_explorer_restart {
+            tasks::restart_explorer(clear_desktop_bags, clear_icon_cache, &|msg| {
+                emit_log(&app, &msg)
+            });
         }
 
         let ok = ok_count.load(Ordering::Relaxed);
@@ -351,15 +362,10 @@ pub fn open_minidump(app: AppHandle) {
 
 #[tauri::command]
 pub fn rec_refresh(app: AppHandle) {
-    if !try_begin_job(&app, "正在刷新录制路径…", 1) {
-        return;
-    }
     std::thread::spawn(move || {
         let p = tools::get_nvidia_recording_path();
         emit_log(&app, &format!("当前 NVIDIA App 录制路径: {p}"));
         let _ = app.emit("rec-path", p);
-        let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -469,54 +475,11 @@ pub fn migrate_scan(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn inspect_migrate_folder(path: String) -> Result<tools::MigrateItem, String> {
-    tools::inspect_manual_migrate_folder(&path)
-}
-
-#[tauri::command]
-pub fn move_user_folders(app: AppHandle) {
-    if !try_begin_job(&app, "正在移动文档 / 下载 / 图片等用户文件夹…", 1) {
-        return;
-    }
-    std::thread::spawn(move || {
-        emit_log(&app, "▶ 开始一键移动用户文件夹（桌面 / 文档 / 下载 / 图片 / 视频 / 音乐）…");
-        crate::tasks::step14_move_user_folders(&|msg| emit_log(&app, &msg));
-        let _ = app.emit(
-            "clean-status",
-            "✔ 用户文件夹（桌面 / 文档 / 下载 / 图片 / 视频 / 音乐）迁移完成",
-        );
-        let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
-    });
-}
-
-#[tauri::command]
 pub fn open_folder(path: String) {
     let clean = path.trim();
     if !clean.is_empty() {
         let _ = std::process::Command::new("explorer.exe").arg(clean).spawn();
     }
-}
-
-#[tauri::command]
-pub fn migrate_check_status(path: String) -> String {
-    tools::check_folder_junction_status(&path)
-}
-
-#[tauri::command]
-pub fn migrate_folder(app: AppHandle, src: String, dest_parent: String) {
-    if !try_begin_job(&app, "正在迁移文件夹并建立目录连接…", 1) {
-        return;
-    }
-    std::thread::spawn(move || {
-        let ok = tools::migrate_folder_with_junction(&src, &dest_parent, &|msg| emit_log(&app, &msg));
-        if ok {
-            let st = tools::check_folder_junction_status(&src);
-            let _ = app.emit("migrate-done", (src, st));
-        }
-        let _ = app.emit("job-done", ());
-        RUNNING.store(false, Ordering::SeqCst);
-    });
 }
 
 #[tauri::command]
@@ -581,6 +544,45 @@ pub fn scan_c_bloated(app: AppHandle, drives: Option<Vec<String>>) {
         let count = list.len();
         let _ = app.emit("clean-hogs", list);
         let _ = app.emit("clean-status", format!("✔ 文件排查完成：发现 {count} 个大文件夹"));
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn dx_smart_repair(app: AppHandle) {
+    if !try_begin_job(&app, "正在智能校验并修复运行库…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let summary = tools::smart_repair_dx_and_vc(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("dx-status", summary);
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn dx_full_repair(app: AppHandle) {
+    if !try_begin_job(&app, "正在下载并强制修复全套运行库…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let summary = tools::force_repair_full_dx_and_vc(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("dx-status", summary);
+        let _ = app.emit("job-done", ());
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub fn sfc_repair(app: AppHandle) {
+    if !try_begin_job(&app, "正在执行系统文件修复 (sfc /scannow)…", 1) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let summary = tools::run_sfc_scan(&|msg| emit_log(&app, &msg));
+        let _ = app.emit("dx-status", summary);
         let _ = app.emit("job-done", ());
         RUNNING.store(false, Ordering::SeqCst);
     });

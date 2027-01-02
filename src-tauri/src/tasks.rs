@@ -5,6 +5,150 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use windows::core::PCWSTR;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegGetValueW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETMOUSE,
+};
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn reg_set_bytes(root: HKEY, subkey: &str, name: &str, ty: windows::Win32::System::Registry::REG_VALUE_TYPE, data: &[u8]) -> bool {
+    let subkey_w = to_wide(subkey);
+    let name_w = to_wide(name);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if res.is_err() {
+        return false;
+    }
+    let name_ptr = if name.is_empty() { PCWSTR::null() } else { PCWSTR(name_w.as_ptr()) };
+    let set_res = unsafe { RegSetValueExW(hkey, name_ptr, 0, ty, Some(data)) };
+    unsafe { let _ = RegCloseKey(hkey); }
+    set_res.is_ok()
+}
+
+fn reg_set_dword(root: HKEY, subkey: &str, name: &str, val: u32) -> bool {
+    reg_set_bytes(root, subkey, name, REG_DWORD, &val.to_le_bytes())
+}
+
+fn reg_set_sz(root: HKEY, subkey: &str, name: &str, val: &str) -> bool {
+    let w = to_wide(val);
+    let bytes = unsafe { std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2) };
+    reg_set_bytes(root, subkey, name, REG_SZ, bytes)
+}
+
+fn reg_set_binary(root: HKEY, subkey: &str, name: &str, bytes: &[u8]) -> bool {
+    reg_set_bytes(root, subkey, name, REG_BINARY, bytes)
+}
+
+fn reg_has_value(root: HKEY, subkey: &str, name: &str) -> bool {
+    let subkey_w = to_wide(subkey);
+    let name_w = to_wide(name);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        windows::Win32::System::Registry::RegOpenKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if res.is_err() {
+        return false;
+    }
+    let ok = unsafe { RegQueryValueExW(hkey, PCWSTR(name_w.as_ptr()), None, None, None, None) }.is_ok();
+    unsafe { let _ = RegCloseKey(hkey); }
+    ok
+}
+
+fn reg_get_sz(root: HKEY, subkey: &str, name: &str) -> Option<String> {
+    let subkey_w = to_wide(subkey);
+    let name_w = to_wide(name);
+    let mut buf = [0u16; 260];
+    let mut bytes = (buf.len() * 2) as u32;
+    let res = unsafe {
+        RegGetValueW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            PCWSTR(name_w.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut bytes),
+        )
+    };
+    if res.is_err() {
+        return None;
+    }
+    let chars = (bytes as usize / 2).saturating_sub(1);
+    Some(String::from_utf16_lossy(&buf[..chars]))
+}
+
+pub fn restart_explorer(clear_desktop_bags: bool, clear_icon_cache: bool, log: Log) {
+    use std::os::windows::process::CommandExt;
+    log("▶ 正在统一重启 Windows 资源管理器以应用桌面/图标设置…".into());
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/IM", "explorer.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .status();
+    std::thread::sleep(std::time::Duration::from_millis(550));
+
+    if clear_desktop_bags {
+        let _ = ps(r#"
+$bag = 'HKCU:\Software\Microsoft\Windows\Shell\Bags\1\Desktop'
+if (Test-Path $bag) {
+  (Get-Item $bag).Property | Where-Object { $_ -like 'ItemPos*' } | ForEach-Object {
+    Remove-ItemProperty -Path $bag -Name $_ -ErrorAction SilentlyContinue
+  }
+}
+"#);
+    }
+
+    if clear_icon_cache {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let _ = std::fs::remove_file(Path::new(&local_app).join("IconCache.db"));
+            let exp_dir = Path::new(&local_app).join(r"Microsoft\Windows\Explorer");
+            if let Ok(entries) = std::fs::read_dir(&exp_dir) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    if name.starts_with("iconcache_") && name.ends_with(".db") {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+        let _ = Command::new("ie4uinit.exe")
+            .arg("-ClearIconCache")
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    let _ = Command::new("explorer.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    log("✔ 资源管理器已重启，桌面与界面设置已生效".into());
+}
+
 #[allow(dead_code)]
 pub mod payload {
     include!(concat!(env!("OUT_DIR"), "/payload.rs"));
@@ -147,7 +291,7 @@ pub(crate) fn download_url(log: Log, url: &str, dest: &Path, referer: Option<&st
     download(log, url, dest, referer)
 }
 
-fn download(log: Log, url: &str, dest: &Path, referer: Option<&str>) -> bool {
+pub(crate) fn download(log: Log, url: &str, dest: &Path, referer: Option<&str>) -> bool {
     log(format!("  下载: {url}"));
     let dest_s = dest.to_string_lossy().into_owned();
     let mut args: Vec<&str> = vec![
@@ -184,7 +328,7 @@ fn download(log: Log, url: &str, dest: &Path, referer: Option<&str>) -> bool {
     }
 }
 
-fn run_installer(log: Log, exe: &Path, args: &[&str], what: &str) -> bool {
+pub(crate) fn run_installer(log: Log, exe: &Path, args: &[&str], what: &str) -> bool {
     use std::os::windows::process::CommandExt;
     log(format!("  静默安装 {what} (参数: {})...", args.join(" ")));
     crate::logger::write_trace(
@@ -278,110 +422,80 @@ try {
 
 // ---------------------------------------------------------------- step 3
 pub fn step3_disable_security_health_startup(log: Log) {
-    // Task Manager startup entry only (StartupApproved), scheduled tasks untouched.
-    log_ps(
-        log,
-        r#"
-$disabled = [byte[]](0x03,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00)
-foreach ($hive in 'HKCU:','HKLM:') {
-  $runKey = "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
-  $appKey = "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-  $val = $null
-  try { $val = (Get-ItemProperty -Path $runKey -Name 'SecurityHealth' -ErrorAction Stop).SecurityHealth } catch {}
-  if ($val) {
-    if (-not (Test-Path $appKey)) { New-Item -Path $appKey -Force | Out-Null }
-    Set-ItemProperty -Path $appKey -Name 'SecurityHealth' -Value $disabled -Type Binary
-    Write-Output "已禁用启动项 SecurityHealth ($hive)"
-  } else {
-    Write-Output "$hive 下没有 SecurityHealth 启动项，跳过"
-  }
-}
-"#,
-    );
+    let disabled: [u8; 12] = [0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let run_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+    let app_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    for (label, hive) in [("HKCU", HKEY_CURRENT_USER), ("HKLM", HKEY_LOCAL_MACHINE)] {
+        if reg_has_value(hive, run_key, "SecurityHealth") {
+            if reg_set_binary(hive, app_key, "SecurityHealth", &disabled) {
+                log(format!("  已禁用启动项 SecurityHealth ({label})"));
+            } else {
+                log(format!("  禁用启动项 SecurityHealth 失败 ({label})"));
+            }
+        } else {
+            log(format!("  {label} 下没有 SecurityHealth 启动项，跳过"));
+        }
+    }
 }
 
 // ---------------------------------------------------------------- step 4
 pub fn step4_desktop_icons(log: Log) {
-    log_ps(
-        log,
-        r#"
-# 0 = 显示, 1 = 隐藏; 只留此电脑/回收站/控制面板
-$icons = @{
-  '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' = 0  # 此电脑
-  '{645FF040-5081-101B-9F08-00AA002F954E}' = 0  # 回收站
-  '{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}' = 0  # 控制面板
-  '{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}' = 1  # 网络
-  '{59031a47-3f72-44a7-89c5-5595fe6b30ee}' = 1  # 用户文件夹
-}
-foreach ($sub in 'NewStartPanel','ClassicStartMenu') {
-  $key = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\$sub"
-  if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-  foreach ($guid in $icons.Keys) {
-    Set-ItemProperty -Path $key -Name $guid -Value $icons[$guid] -Type DWord
-  }
-}
-# 先结束 explorer 再清理桌面图标位置缓存，使系统图标按「此电脑 -> 回收站 -> 控制面板」重新排序
-Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
-$bag = 'HKCU:\Software\Microsoft\Windows\Shell\Bags\1\Desktop'
-if (Test-Path $bag) {
-  $props = (Get-Item $bag).Property | Where-Object { $_ -like 'ItemPos*' }
-  foreach ($p in $props) {
-    Remove-ItemProperty -Path $bag -Name $p -ErrorAction SilentlyContinue
-  }
-}
-if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
-Write-Output "桌面系统图标已精简并按「此电脑、回收站、控制面板」重排，自己的文件和快捷方式未动"
-"#,
-    );
+    let icons = [
+        ("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 0u32), // 此电脑
+        ("{645FF040-5081-101B-9F08-00AA002F954E}", 0u32), // 回收站
+        ("{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", 0u32), // 控制面板
+        ("{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", 1u32), // 网络
+        ("{59031a47-3f72-44a7-89c5-5595fe6b30ee}", 1u32), // 用户文件夹
+    ];
+    for sub in ["NewStartPanel", "ClassicStartMenu"] {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\{sub}");
+        for (guid, val) in icons {
+            reg_set_dword(HKEY_CURRENT_USER, &key, guid, val);
+        }
+    }
+    log("  桌面系统图标已精简为「此电脑、回收站、控制面板」（稍后统一重启资源管理器生效）".into());
 }
 
 // ---------------------------------------------------------------- step 5
 pub fn step5_classic_context_menu(log: Log) {
-    let (_, build) = ps(
-        "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').CurrentBuild",
-    );
-    let build_num: u32 = build.trim().parse().unwrap_or(0);
+    let build_num: u32 = reg_get_sz(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuild",
+    )
+    .and_then(|s| s.trim().parse().ok())
+    .unwrap_or(0);
     if build_num < 22000 {
         log(format!("  当前系统 build {build_num} 是 Win10，本来就是经典右键菜单，跳过"));
         return;
     }
-    log_ps(
-        log,
-        r#"
-$key = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'
-if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-Set-ItemProperty -Path $key -Name '(default)' -Value ''
-Write-Output "已写入 Win10 经典右键菜单注册表，正在重启资源管理器..."
-Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 800
-if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
-Write-Output "资源管理器已重启，右键菜单立即生效"
-"#,
-    );
+    let key = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32";
+    if reg_set_sz(HKEY_CURRENT_USER, key, "", "") {
+        log("  已写入 Win10 经典右键菜单注册表（稍后统一重启资源管理器生效）".into());
+    } else {
+        log("  写入 Win10 经典右键菜单注册表失败".into());
+    }
 }
 
 // ---------------------------------------------------------------- step 6
 pub fn step6_mouse_precision(log: Log) {
-    log_ps(
-        log,
-        r#"
-Set-ItemProperty -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseSpeed' -Value '0'
-Set-ItemProperty -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseThreshold1' -Value '0'
-Set-ItemProperty -Path 'HKCU:\Control Panel\Mouse' -Name 'MouseThreshold2' -Value '0'
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public class MouseFix {
-  [DllImport("user32.dll", SetLastError=true)]
-  public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, int[] pvParam, uint fWinIni);
-}
-'@
-# SPI_SETMOUSE = 0x0004, 参数 [threshold1, threshold2, speed] 全 0 = 关闭提高指针精确度
-$ok = [MouseFix]::SystemParametersInfo(0x0004, 0, [int[]](0,0,0), 0x03)
-Write-Output "提高指针精确度已关闭，立即生效（SystemParametersInfo 返回 $ok），指针速度未改"
-"#,
-    );
+    let key = r"Control Panel\Mouse";
+    reg_set_sz(HKEY_CURRENT_USER, key, "MouseSpeed", "0");
+    reg_set_sz(HKEY_CURRENT_USER, key, "MouseThreshold1", "0");
+    reg_set_sz(HKEY_CURRENT_USER, key, "MouseThreshold2", "0");
+    let mut params = [0i32; 3];
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_SETMOUSE,
+            0,
+            Some(params.as_mut_ptr() as *mut _),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+    }
+    .is_ok();
+    log(format!(
+        "  提高指针精确度已关闭，立即生效（SystemParametersInfoW 返回 {ok}），指针速度未改"
+    ));
 }
 
 // ---------------------------------------------------------------- step 7
@@ -461,7 +575,7 @@ struct VcItem {
     repair_args: &'static [&'static str], // repair mode, tried first
 }
 
-pub fn step9_runtimes(log: Log) {
+pub fn repair_vc_runtimes_selective(only_missing: bool, log: Log) {
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let items = [
         VcItem { name: "VC++ 2005 x86", dll: "msvcr80.dll", x64: false, bytes: payload::VC2005_X86, file: "vc2005_x86.exe", args: &["/q"], repair_args: &["/q"] },
@@ -480,25 +594,22 @@ pub fn step9_runtimes(log: Log) {
     for it in &items {
         let dir = if it.x64 { "System32" } else { "SysWOW64" };
         let dll_path = Path::new(&sysroot).join(dir).join(it.dll);
-        // WinSxS check for 2005/2008 (they install side-by-side, dll may not be in System32).
         let winsxs_present = if it.name.contains("2005") || it.name.contains("2008") {
             let needle = if it.name.contains("2005") { "vc80" } else { "vc90" };
             std::fs::read_dir(Path::new(&sysroot).join("WinSxS"))
                 .map(|entries| {
-                    entries
-                        .flatten()
-                        .any(|e| {
-                            e.file_name()
-                                .to_string_lossy()
-                                .to_ascii_lowercase()
-                                .contains(needle)
-                        })
+                    entries.flatten().any(|e| {
+                        e.file_name().to_string_lossy().to_ascii_lowercase().contains(needle)
+                    })
                 })
                 .unwrap_or(false)
         } else {
             false
         };
         let present = dll_path.exists() || winsxs_present;
+        if present && only_missing {
+            continue;
+        }
         if present {
             log(format!("  {} 已存在，强制修复中（覆盖损坏/旧版 DLL）...", it.name));
         } else {
@@ -506,8 +617,6 @@ pub fn step9_runtimes(log: Log) {
         }
         match write_payload(it.file, it.bytes) {
             Some(exe) => {
-                // Repair mode first; if the installer rejects it (nonzero
-                // exit), fall back to a plain silent install/reinstall.
                 if !run_installer(log, &exe, it.repair_args, it.name) {
                     log(format!("  {} 修复模式未成功，回退静默安装...", it.name));
                     run_installer(log, &exe, it.args, it.name);
@@ -516,6 +625,15 @@ pub fn step9_runtimes(log: Log) {
             None => log(format!("  {} 内置包缺失（构建时未下载 payload），无法离线修复", it.name)),
         }
     }
+}
+
+pub fn repair_vc_runtimes(log: Log) {
+    repair_vc_runtimes_selective(false, log);
+}
+
+pub fn step9_runtimes(log: Log) {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    repair_vc_runtimes(log);
 
     // .NET Framework 4.8: Win10 1903+/Win11 ship it in-box, so the 121 MB
     // offline installer is not embedded (v0.1.1 slimming). Force repair:
@@ -908,15 +1026,7 @@ foreach ($it in $items) {{
       Set-ItemProperty -Path $sf  -Name $ek -Value $dest -Type String -ErrorAction SilentlyContinue
     }}
     Write-Output "已重定向 $label -> $dest"
-    $movedAny = $true
   }}
-}}
-
-if ($movedAny) {{
-  Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 700
-  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {{ Start-Process explorer.exe }}
-  Write-Output "资源管理器已重启，新用户文件夹路径已生效"
 }}
 "#
     );
@@ -1065,7 +1175,6 @@ fn build_transparent_ico(sizes: &[u32]) -> Vec<u8> {
 }
 
 pub fn step15_remove_icon_overlays(log: Log) {
-    // Multi-size 32-bit transparent ICO (16/32/48) so Explorer never stretches 1x1 into a black square
     let ico_bytes = build_transparent_ico(&[16, 32, 48]);
     let prog_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
     let dir = Path::new(&prog_data).join("rust-optimizer");
@@ -1075,123 +1184,98 @@ pub fn step15_remove_icon_overlays(log: Log) {
         log(format!("  写入透明图标失败: {e}"));
         return;
     }
-    let ico_str = ico_path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        r#"
-$k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons'
-New-Item -Path $k -Force | Out-Null
-Set-ItemProperty -Path $k -Name '29' -Value '{ico_str}'
-Set-ItemProperty -Path $k -Name '77' -Value '{ico_str}'
-Write-Output "已设置去除快捷方式小箭头 (29) 与 UAC 小盾牌 (77)"
-
-# 先结束 explorer，再清理 Windows 图标缓存数据库，确保旧小箭头/盾牌缓存被彻底重建
-Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 700
-Remove-Item "$env:LOCALAPPDATA\IconCache.db" -Force -ErrorAction SilentlyContinue
-Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache_*.db" -Force -ErrorAction SilentlyContinue
-Start-Process ie4uinit.exe -ArgumentList '-ClearIconCache' -WindowStyle Hidden -ErrorAction SilentlyContinue
-Start-Process ie4uinit.exe -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue
-if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {{ Start-Process explorer.exe }}
-Write-Output "图标缓存已清理并重启资源管理器（如 UAC 小盾牌仍残留，重启电脑使 EnableLUA=0 生效后即消失）"
-"#
-    );
-    log_ps(log, &script);
+    let ico_str = ico_path.to_string_lossy();
+    let k = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
+    reg_set_sz(HKEY_LOCAL_MACHINE, k, "29", &ico_str);
+    reg_set_sz(HKEY_LOCAL_MACHINE, k, "77", &ico_str);
+    log("  已设置去除快捷方式小箭头 (29) 与 UAC 小盾牌 (77)（稍后统一清缓存并重启资源管理器）".into());
 }
 
 // ---------------------------------------------------------------- step 16: 资源管理器与任务栏优化
 pub fn step16_explorer_and_search(log: Log) {
-    log_ps(
-        log,
-        r#"
-# 隐藏任务栏搜索栏
-$searchKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search'
-New-Item -Path $searchKey -Force | Out-Null
-Set-ItemProperty -Path $searchKey -Name 'SearchboxTaskbarMode' -Type DWord -Value 0
-
-# 打开资源管理器显示「此电脑」+ 显示所有文件扩展名
-$advKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
-New-Item -Path $advKey -Force | Out-Null
-Set-ItemProperty -Path $advKey -Name 'LaunchTo' -Type DWord -Value 1
-Set-ItemProperty -Path $advKey -Name 'HideFileExt' -Type DWord -Value 0
-
-Write-Output "已隐藏任务栏搜索栏、资源管理器默认打开「此电脑」、显示所有文件扩展名"
-Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 600
-if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
-Write-Output "资源管理器已重启，设置立即生效"
-"#,
+    reg_set_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Search",
+        "SearchboxTaskbarMode",
+        0,
     );
+    let adv_key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    reg_set_dword(HKEY_CURRENT_USER, adv_key, "LaunchTo", 1);
+    reg_set_dword(HKEY_CURRENT_USER, adv_key, "HideFileExt", 0);
+    log("  已隐藏任务栏搜索栏、资源管理器默认打开「此电脑」、显示所有文件扩展名".into());
 }
 
 // ---------------------------------------------------------------- step 17: 开始菜单与 Windows 体验优化
 pub fn step17_windows_experience(log: Log) {
-    log_ps(
-        log,
-        r#"
-$cdm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
-New-Item -Path $cdm -Force | Out-Null
-# 不允许在开始菜单显示建议 / 关闭商店应用推广 / 锁屏聚焦推广 / 技巧和建议 / 禁止自动安装推荐应用
-@(
-  'SystemPaneSuggestionsEnabled',
-  'SubscribedContent-338388Enabled',
-  'SubscribedContent-338389Enabled',
-  'SubscribedContent-353694Enabled',
-  'SubscribedContent-353696Enabled',
-  'SubscribedContent-338387Enabled',
-  'SilentInstalledAppsEnabled',
-  'ContentDeliveryAllowed',
-  'OemPreInstalledAppsEnabled',
-  'PreInstalledAppsEnabled',
-  'PreInstalledAppsVariantEnabled',
-  'RotatingLockScreenEnabled',
-  'RotatingLockScreenOverlayEnabled',
-  'SoftLandingEnabled'
-) | ForEach-Object {
-  Set-ItemProperty -Path $cdm -Name $_ -Type DWord -Value 0
-}
-
-# 禁止自动安装推荐应用 & 关闭消费者体验
-$cloud = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
-New-Item -Path $cloud -Force | Out-Null
-Set-ItemProperty -Path $cloud -Name 'DisableWindowsConsumerFeatures' -Type DWord -Value 1
-
-# 关闭在应用商店中查找关联应用
-$expPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
-New-Item -Path $expPol -Force | Out-Null
-Set-ItemProperty -Path $expPol -Name 'NoUseStoreOpenWith' -Type DWord -Value 1
-
-# 关闭「突出显示新安装的程序」
-$adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
-New-Item -Path $adv -Force | Out-Null
-Set-ItemProperty -Path $adv -Name 'Start_NotifyNewApps' -Type DWord -Value 0
-
-# 关闭游戏录制工具 (Game DVR)
-$gcs = 'HKCU:\System\GameConfigStore'
-New-Item -Path $gcs -Force | Out-Null
-Set-ItemProperty -Path $gcs -Name 'GameDVR_Enabled' -Type DWord -Value 0
-$gdvrCu = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'
-New-Item -Path $gdvrCu -Force | Out-Null
-Set-ItemProperty -Path $gdvrCu -Name 'AppCaptureEnabled' -Type DWord -Value 0
-$gdvrLm = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'
-New-Item -Path $gdvrLm -Force | Out-Null
-Set-ItemProperty -Path $gdvrLm -Name 'AllowGameDVR' -Type DWord -Value 0
-
-# 关闭 OneDrive / 关闭多嘴的小娜 / 显示首次登录动画
-$odPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive'
-New-Item -Path $odPol -Force | Out-Null
-Set-ItemProperty -Path $odPol -Name 'DisableFileSyncNGSC' -Type DWord -Value 1
-
-$wsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search'
-New-Item -Path $wsPol -Force | Out-Null
-Set-ItemProperty -Path $wsPol -Name 'AllowCortana' -Type DWord -Value 0
-
-$sysPol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-New-Item -Path $sysPol -Force | Out-Null
-Set-ItemProperty -Path $sysPol -Name 'EnableFirstLogonAnimation' -Type DWord -Value 1
-
-Write-Output "已设置开始菜单与 Windows 体验优化（关建议/商店关联/推广/聚焦/游戏录制/OneDrive/小娜策略，开启首次登录动画）"
-"#,
+    let cdm = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+    for name in [
+        "SystemPaneSuggestionsEnabled",
+        "SubscribedContent-338388Enabled",
+        "SubscribedContent-338389Enabled",
+        "SubscribedContent-353694Enabled",
+        "SubscribedContent-353696Enabled",
+        "SubscribedContent-338387Enabled",
+        "SilentInstalledAppsEnabled",
+        "ContentDeliveryAllowed",
+        "OemPreInstalledAppsEnabled",
+        "PreInstalledAppsEnabled",
+        "PreInstalledAppsVariantEnabled",
+        "RotatingLockScreenEnabled",
+        "RotatingLockScreenOverlayEnabled",
+        "SoftLandingEnabled",
+    ] {
+        reg_set_dword(HKEY_CURRENT_USER, cdm, name, 0);
+    }
+    reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\Windows\CloudContent",
+        "DisableWindowsConsumerFeatures",
+        1,
     );
+    reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\Windows\Explorer",
+        "NoUseStoreOpenWith",
+        1,
+    );
+    reg_set_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+        "Start_NotifyNewApps",
+        0,
+    );
+    reg_set_dword(HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", 0);
+    reg_set_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\GameDVR",
+        "AppCaptureEnabled",
+        0,
+    );
+    reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\Windows\GameDVR",
+        "AllowGameDVR",
+        0,
+    );
+    reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\Windows\OneDrive",
+        "DisableFileSyncNGSC",
+        1,
+    );
+    reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\Windows\Windows Search",
+        "AllowCortana",
+        0,
+    );
+    reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+        "EnableFirstLogonAnimation",
+        1,
+    );
+    log("  已设置开始菜单与 Windows 体验优化（原生注册表写入完成）".into());
 }
 
 // ---------------------------------------------------------------- step 19: Windows activation (MAS AIO)
