@@ -365,8 +365,9 @@ if (-not $val) {
   $jsonPath = "$env:LOCALAPPDATA\NVIDIA Corporation\NVIDIA Overlay\GallerySettings.json"
   if (Test-Path $jsonPath) {
     try {
-      $j = Get-Content $jsonPath -Raw | ConvertFrom-Json
-      if ($j.settings.galleryPath) { $val = $j.settings.galleryPath }
+      $j = Get-Content $jsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($j.settings.currentDirectoryV2) { $val = $j.settings.currentDirectoryV2 }
+      elseif ($j.settings.galleryPath) { $val = $j.settings.galleryPath }
       elseif ($j.galleryPath) { $val = $j.galleryPath }
     } catch {}
   }
@@ -484,24 +485,55 @@ foreach ($jp in $jsonCandidates) {{
   if (Test-Path $jp) {{
     try {{
       $obj = Get-Content $jp -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($null -ne $obj.settings -and $null -ne $obj.settings.galleryPath) {{
-        $obj.settings.galleryPath = '{escaped_target}'
-      }} elseif ($null -ne $obj.galleryPath) {{
-        $obj.galleryPath = '{escaped_target}'
-      }}
-      if ({sync_temp_ps}) {{
-        if ($null -ne $obj.settings -and $null -ne $obj.settings.tempFilePath) {{
-          $obj.settings.tempFilePath = '{escaped_temp}'
-        }} elseif ($null -ne $obj.tempFilePath) {{
+      $updatedFields = @()
+      if ($null -ne $obj.settings) {{
+        if ($obj.settings.PSObject.Properties.Name -contains 'currentDirectoryV2') {{
+          $obj.settings.currentDirectoryV2 = '{escaped_target}'
+          $updatedFields += 'settings.currentDirectoryV2'
+        }} elseif ($obj.settings.PSObject.Properties.Name -contains 'galleryPath') {{
+          $obj.settings.galleryPath = '{escaped_target}'
+          $updatedFields += 'settings.galleryPath'
+        }}
+        if ({sync_temp_ps}) {{
+          if ($obj.settings.PSObject.Properties.Name -contains 'tempDirectory') {{
+            $obj.settings.tempDirectory = '{escaped_temp}'
+            $updatedFields += 'settings.tempDirectory'
+          }} elseif ($obj.settings.PSObject.Properties.Name -contains 'tempFilePath') {{
+            $obj.settings.tempFilePath = '{escaped_temp}'
+            $updatedFields += 'settings.tempFilePath'
+          }}
+        }}
+      }} else {{
+        if ($obj.PSObject.Properties.Name -contains 'galleryPath') {{
+          $obj.galleryPath = '{escaped_target}'
+          $updatedFields += 'galleryPath'
+        }}
+        if ({sync_temp_ps} -and ($obj.PSObject.Properties.Name -contains 'tempFilePath')) {{
           $obj.tempFilePath = '{escaped_temp}'
+          $updatedFields += 'tempFilePath'
         }}
       }}
-      $jsonText = $obj | ConvertTo-Json -Depth 10
-      [System.IO.File]::WriteAllText($jp, $jsonText, (New-Object System.Text.UTF8Encoding $false))
-      Write-Output "已同步更新配置文件（UTF-8 无 BOM）: $jp"
+      if ($updatedFields.Count -gt 0) {{
+        $jsonText = $obj | ConvertTo-Json -Depth 10
+        [System.IO.File]::WriteAllText($jp, $jsonText, (New-Object System.Text.UTF8Encoding $false))
+        Write-Output "已同步更新配置文件（$($updatedFields -join ', ')，UTF-8 无 BOM）: $jp"
+      }} else {{
+        Write-Output "▲ 配置文件未找到可更新的路径字段: $jp"
+      }}
     }} catch {{
       Write-Output "更新 $jp 失败: $($_.Exception.Message)"
     }}
+  }}
+}}
+
+# Restart NVIDIA Container / Overlay so NVIDIA App does not report "Overlay unavailable"
+$nvSvc = Get-Service -Name 'NvContainerLocalSystem' -ErrorAction SilentlyContinue
+if ($nvSvc) {{
+  try {{
+    Restart-Service -Name 'NvContainerLocalSystem' -Force -ErrorAction Stop
+    Write-Output "已重启 NvContainerLocalSystem 服务以恢复信息浮窗"
+  }} catch {{
+    Write-Output "▲ 重启 NvContainerLocalSystem 失败: $($_.Exception.Message)"
   }}
 }}
 "#
@@ -514,7 +546,7 @@ foreach ($jp in $jsonCandidates) {{
         }
     }
     if ok {
-        log("✔ NVIDIA App 视频录制路径迁移完成。请重新打开 NVIDIA App / 按 Alt+Z 验证录制与临时路径。".into());
+        log("✔ NVIDIA App 视频录制路径迁移完成。请完全退出并重新打开 NVIDIA App（不要手动单独启动 NVIDIA Overlay.exe）。".into());
     } else {
         log("✘ 写入注册表时出现错误，请检查上方日志。".into());
     }

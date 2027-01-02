@@ -231,7 +231,7 @@ pub fn run_opt_steps(app: AppHandle, steps: Vec<usize>, nvidia_app: bool) {
         let clear_icon_cache = steps.contains(&15);
         let need_explorer_restart = steps
             .iter()
-            .any(|s| matches!(s, 3 | 4 | 13 | 15 | 16));
+            .any(|s| matches!(s, 3 | 4 | 9 | 13 | 15 | 16));
         let mut parallel_steps = Vec::new();
         let mut seq_steps = Vec::new();
         for idx in steps {

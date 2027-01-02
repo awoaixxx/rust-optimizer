@@ -825,9 +825,15 @@ pub fn step11_winrar(log: Log) {
                     r#"
 Stop-Process -Name WinRAR -Force -ErrorAction SilentlyContinue
 $key = 'HKCU:\Software\WinRAR'
-if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+if (-not (Test-Path "$key\Interface")) { New-Item -Path "$key\Interface" -Force | Out-Null }
 try { Set-ItemProperty -Path "$key\Interface" -Name 'ShowTip' -Value 0 -Type DWord -ErrorAction Stop } catch {}
-Write-Output "WinRAR 安装完成, 弹窗已关闭, 压缩格式按默认关联"
+$setupKey = "$key\Setup"
+if (-not (Test-Path $setupKey)) { New-Item -Path $setupKey -Force | Out-Null }
+Set-ItemProperty -Path $setupKey -Name 'ShellExt' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+Set-ItemProperty -Path $setupKey -Name 'LegacyMenu' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+Set-ItemProperty -Path $setupKey -Name 'CascadedMenu' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+Set-ItemProperty -Path $setupKey -Name 'NewContextMenu' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+Write-Output "WinRAR 安装完成: 已关闭弹窗、启用旧版关联菜单并关闭层叠/新版右键菜单"
 "#,
                 );
             }
